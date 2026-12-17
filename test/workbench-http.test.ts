@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { get as httpGet } from 'node:http';
 import type { HarnessAdapter, NativeChange, NativeItem, NativeState, Receipt } from '../src/harness/types.ts';
+import { HarnessError } from '../src/harness/types.ts';
 import { openDatabase } from '../src/server/database.ts';
 import { createAuth } from '../src/server/auth.ts';
 import { buildApp } from '../src/server/app.ts';
@@ -51,7 +52,7 @@ async function liveFrame(stream: { named(name: string): Promise<{ name: string; 
   return event;
 }
 
-async function fixture(t: TestContext, limits: Parameters<typeof createWorkbenchHttp>[1] = {}, withRegistry = false) {
+async function fixture(t: TestContext, limits: Parameters<typeof createWorkbenchHttp>[1] = {}, withRegistry = false, harnessId: 'codex' | 'dsh' = 'dsh') {
   const directory = await mkdtemp(join(tmpdir(), 'zhongshu-workbench-http-'));
   const db = openDatabase(directory, productMigrations);
   const auth = createAuth(db, { audit: () => {} });
@@ -64,9 +65,9 @@ async function fixture(t: TestContext, limits: Parameters<typeof createWorkbench
   let nextStateRead: (() => Promise<void>) | undefined;
   let listener: ((change: NativeChange) => void) | undefined;
   const adapter: HarnessAdapter = {
-    id: 'dsh',
+    id: harnessId,
     async skills() { return [{ id: 'a'.repeat(64), name: 'proof', label: 'Proof', description: 'Synthetic skill' }]; },
-    async catalog() { return { id: 'dsh', available: true, models: [{ id: configuration.modelId, label: 'Synthetic model' }], permissions: [{ id: configuration.permissionId, label: 'Workspace', description: 'Synthetic test only' }] }; },
+    async catalog() { return { id: harnessId, available: true, models: [{ id: configuration.modelId, label: 'Synthetic model' }], permissions: [{ id: configuration.permissionId, label: 'Workspace', description: 'Synthetic test only' }] }; },
     async create(input, onBound) { const binding = { id: 'private-native-binding', cwd: input.cwd, configuration: input.configuration, details: { privateNativeField: 'never-public' } }; onBound(binding); return binding; },
     async state() {
       const pause = nextStateRead;
@@ -88,7 +89,7 @@ async function fixture(t: TestContext, limits: Parameters<typeof createWorkbench
   if (withRegistry) await mkdir(root);
   const roots = [{ id: 'shared', label: 'Test folders', directory: root }];
   const registry = withRegistry ? new WorkspaceRegistry(db, [], roots) : undefined;
-  const workbench = new Workbench(store, [{ id: 'fixture', label: 'Synthetic workspace', directory: '/operator-only/synthetic-workspace' }], new Map([['dsh', adapter]]), registry);
+  const workbench = new Workbench(store, [{ id: 'fixture', label: 'Synthetic workspace', directory: '/operator-only/synthetic-workspace' }], new Map([[harnessId, adapter]]), registry);
   transport = createWorkbenchHttp(workbench, { heartbeatMs: 50, ...limits });
   const app = await buildApp({ db, origin, privateRoutes: transport.routes, onLogout: transport.logout });
   const base = await app.listen({ host: '127.0.0.1', port: 0 });
@@ -114,7 +115,7 @@ async function fixture(t: TestContext, limits: Parameters<typeof createWorkbench
   }
   function seed() {
     const id = randomUUID();
-    store.createConversation({ id, harnessId: 'dsh', workspaceId: 'fixture', cwd: '/operator-only/synthetic-workspace', title: '<synthetic title>', configuration });
+    store.createConversation({ id, harnessId, workspaceId: 'fixture', cwd: '/operator-only/synthetic-workspace', title: '<synthetic title>', configuration });
     store.saveBinding(id, { id: 'private-native-binding', cwd: '/operator-only/synthetic-workspace', configuration, details: { privateNativeField: 'never-public' } });
     store.setConversationState(id, { readiness: 'ready', state: nativeState });
     return id;
@@ -152,6 +153,81 @@ async function fixture(t: TestContext, limits: Parameters<typeof createWorkbench
     },
   };
 }
+
+test('a fork is a private, idempotent conversation with history but no new delivery or unread result', async t => {
+  const f = await fixture(t, {}, false, 'codex');
+  const source = f.seed(), id = randomUUID(), runId = 'turn3';
+  const route = '/conversations/' + source + '/fork';
+  const request = { method: 'POST', body: { id, runId } };
+  let forks = 0;
+  f.adapter.state = async (binding, target) => ({
+    ...nativeState, runId: binding.id === 'private-native-binding' ? 'turn4' : runId,
+    ...(target === runId ? { terminalRunId: runId, terminalStatus: 'completed' as const } : {}),
+  });
+  const items: NativeItem[] = [1,2,3,4].map(i => ({ id: 'item'+i, runId: 'turn'+i, text: 'mark'+i, kind: 'assistant', status: 'completed' }));
+  f.adapter.history = async binding => ({ items: items.slice(0, binding.id === 'private-native-binding' ? 4 : 3), olderCursor: null });
+  f.adapter.fork = async (parent, turn, title, bind) => {
+    forks++;
+    assert.equal(turn, runId);
+    assert.equal(title, '<synthetic title> · 分叉 1');
+    const binding = { ...parent, id: 'private-child' };
+    bind(binding);
+    return binding;
+  };
+  f.adapter.delete = async () => assert.fail('source deletion reached the adapter');
+  assert.equal((await f.request(route, { ...request, authenticated: false })).status, 401);
+  assert.equal((await f.request(route, { ...request, headers: { 'x-csrf-token': '' } })).status, 403);
+  assert.equal((await f.request(route, { ...request, body: { id, runId, configuration } })).status, 400);
+  assert.equal((await f.request(route, { ...request, body: { id, runId: 'another-turn' } })).status, 409);
+  assert.equal(forks, 0);
+  const result = await f.request(route, request);
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.equal(result.body.conversation.id, id);
+  assert.equal(result.body.conversation.unread, false);
+  assert.deepEqual(result.body.conversation.fork, { sourceId: source, runId });
+  assert.deepEqual(result.body.conversation.configuration, configuration);
+  assert.ok(!JSON.stringify(result.body).includes('private-child'));
+  assert.equal((await f.request(route, request)).status, 200);
+  assert.equal((await f.request(route, { ...request, body: { id, runId: 'turn4' } })).status, 409);
+  assert.equal(forks, 1);
+  const snapshot = snapshotSchema.parse((await f.request('/conversations/'+id)).body);
+  assert.deepEqual(snapshot.history.items.map(item => item.text), ['mark1','mark2','mark3']);
+  assert.deepEqual(snapshot.operations, []);
+  assert.equal(snapshot.conversation.unread, false);
+  assert.equal(f.workbench.conversationDefaults(), null);
+  assert.equal((await f.request('/conversations/'+source+'/delete', { method:'POST', body:{ confirm:true } })).body.error, 'conversation_has_forks');
+  assert.deepEqual(f.submissions, []);
+});
+
+test('fork waits for proof of a completed turn and protects the source during native creation', async t => {
+  const f = await fixture(t, {}, false, 'codex');
+  const source = f.seed(), runId = 'turn1';
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let calls = 0;
+  f.adapter.delete = async () => assert.fail('source deletion reached the adapter');
+  f.adapter.fork = async () => { calls++; await gate; throw new HarnessError('fork_rejected'); };
+  const fork = () => f.workbench.fork(source, runId, randomUUID());
+  for (const state of [
+    { ...nativeState, terminalRunId: runId, terminalStatus: 'interrupted' as const },
+    { ...nativeState, terminalRunId: 'wrong', terminalStatus: 'completed' as const },
+    { ...nativeState, status: 'running' as const }, { ...nativeState, configurationVerified: false },
+  ]) {
+    f.setState(state);
+    await assert.rejects(fork(), { statusCode: 409 });
+  }
+  assert.equal(calls, 0);
+  f.setState({ ...nativeState, terminalRunId: runId, terminalStatus: 'completed' });
+  const pending = fork();
+  await eventually(() => calls === 1);
+  try { await assert.rejects(f.workbench.deleteConversation(source), { code: 'conversation_has_forks' }); }
+  finally { release(); }
+  await assert.rejects(pending, { code: 'fork_rejected' });
+  assert.equal(f.store.hasForks(source), false);
+  f.store.setArchived(source, true, () => true);
+  await assert.rejects(fork(), { code: 'conversation_archived' });
+  assert.equal(calls, 1);
+});
 
 test('draft preparation requires authentication and CSRF before native work and keeps native identity private', async t => {
   const f=await fixture(t); const ids:string[]=[];

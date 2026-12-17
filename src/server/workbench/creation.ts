@@ -1,5 +1,5 @@
-// Layer 4 (ADR 0024): drafts and new conversations (ADR 0010, 0011, 0017). Nothing becomes a product conversation
-// before the first send; a DSH draft may hold one prepared native session per workspace.
+// Layer 4 (ADR 0024): drafts and new conversations (ADR 0010, 0011, 0017). A draft becomes a conversation
+// on first send. Explicit forks already have history and need no synthetic first message.
 import { randomUUID } from 'node:crypto';
 import { HarnessError, type Catalog, type HarnessId } from '../../harness/types.ts';
 import { workspaceFiles } from '../resources.ts';
@@ -113,6 +113,63 @@ export class Creation {
     const result = this.store.createConversation({ ...input, cwd: workspace.directory });
     if (result.created) this.tasks.launch(this.prepare(result.conversation));
     return result.conversation;
+  }
+  fork(sourceId: string, runId: string, id: string): Promise<Conversation> {
+    return this.tasks.task(async () => {
+      this.tasks.assertOpen();
+      this.gate.assertNotDeleting(id, 'create');
+      const previous = this.store.getConversation(id);
+      if (previous) {
+        if (previous.fork?.sourceId !== sourceId || previous.fork.runId !== runId) throw new StoreError('conversation_id_conflict', 409);
+        if (previous.readiness !== 'ready') throw new StoreError('fork_unconfirmed', 409);
+        return previous;
+      }
+      const source = this.bindings.conversation(sourceId);
+      this.gate.assertDispatchable(source);
+      const adapter = this.bindings.adapter(source);
+      if (source.harnessId !== 'codex' || !source.binding || !adapter.fork) throw new StoreError('fork_source_unavailable', 409);
+      // A displayed message or a marker from another conversation is not evidence of a completed turn.
+      const state = await adapter.state(source.binding, runId);
+      this.tasks.assertOpen();
+      const current = this.bindings.conversation(sourceId);
+      this.gate.assertDispatchable(current);
+      if (current.binding?.id !== source.binding.id || state.status !== 'idle' || current.state.status !== 'idle' ||
+        !state.configurationVerified || state.pendingInputs || this.gate.busy(sourceId) || !this.observation.messageAllowed(current))
+        throw new StoreError('fork_source_unavailable', 409);
+      if (state.terminalRunId !== runId || state.terminalStatus !== 'completed') throw new StoreError('fork_turn_unavailable', 409);
+      this.store.storage.assertRoom();
+      const { harnessId, workspaceId, cwd, configuration } = source;
+      const ticket = this.store.createConversation({ id, harnessId, workspaceId, cwd, configuration }, { sourceId, runId });
+      if (!ticket.created) throw new StoreError('fork_unconfirmed', 409);
+      this.gate.beginPreparing(id);
+      try {
+        const binding = await adapter.fork(source.binding, runId, ticket.conversation.title, value => {
+          if (value.id === source.binding!.id || this.store.conversationForNative(harnessId, value.id))
+            throw new HarnessError('fork_identity_mismatch');
+          this.store.saveBinding(id, value);
+        });
+        if (this.bindings.conversation(id).binding?.id !== binding.id) throw new HarnessError('fork_identity_mismatch');
+        await this.observation.observe(id);
+        await this.observation.sync(id);
+      } catch (error) {
+        if (error instanceof HarnessError && error.code === 'fork_rejected' && !this.bindings.conversation(id).binding) {
+          // Only a definitive rejection before binding can retire this reservation without native deletion.
+          this.store.deletions.begin(id);
+          this.store.deletions.nativeDone(id);
+          this.store.deletions.complete(id);
+          throw new StoreError('fork_rejected', 409);
+        }
+        const reason = error instanceof HarnessError && error.code === 'codex_configuration_mismatch' ? error.code : 'conversation_preparation_incomplete';
+        this.store.setConversationState(id, { readiness: 'blocked', error: reason });
+        throw new StoreError('fork_unconfirmed', 409);
+      } finally {
+        this.gate.endPreparing(id);
+        this.observation.release(id);
+      }
+      const result = this.bindings.conversation(id);
+      if (result.readiness !== 'ready' || !result.state.configurationVerified) throw new StoreError('fork_unconfirmed', 409);
+      return result;
+    });
   }
   abandonFirstSend(id: string, operationId: string): void {
     this.tasks.assertOpen(); this.gate.assertNotDeleting(id);

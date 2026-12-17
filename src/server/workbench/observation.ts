@@ -422,7 +422,8 @@ export class Observation {
           // for that exact run and kept apart, so the settled checks of Zhongshu's own messages stay as they were.
           const later = state.value.runId;
           const own = this.ledger.latestAcceptedMessage(id);
-          if (later && later !== target && later !== state.value.terminalRunId && TERMINAL.has(state.value.status) &&
+          // A copied turn is history, not a new automation delivery or an unread result.
+          if (later && later !== current.fork?.runId && later !== target && later !== state.value.terminalRunId && TERMINAL.has(state.value.status) &&
             (!own || own.runId === state.value.terminalRunId) && this.ledger.startedElsewhere(id, later)) {
             const verified = await adapter.state(current.binding!, later).catch(() => undefined);
             if (this.tasks.closed || this.runtimes.get(id) !== runtime) return;

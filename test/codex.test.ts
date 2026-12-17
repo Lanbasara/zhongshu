@@ -70,6 +70,26 @@ async function peer(t: TestContext, override?: (request: Request, socket: WebSoc
 }
 async function until(predicate: () => boolean) { for (let tries = 0; tries < 100; tries++) { if (predicate()) return; await delay(20); } assert.fail('Expected protocol observation did not arrive'); }
 
+test('Codex forks through the requested turn, verifies ancestry and cutoff, and never falls back to start', async t => {
+  let childId = 'child', parentId = saved.id, last = 'turn3';
+  const p = await peer(t, request => {
+    if (request.method === 'thread/fork') return { ...nativeConfiguration(), reasoningEffort: 'high', thread: { id: childId, forkedFromId: parentId } };
+    if (request.method === 'thread/turns/list') return { data: [{ id: last, status: 'completed' }], nextCursor: null };
+  });
+  const bindings: Binding[] = [];
+  const fork = () => p.adapter.fork!({ ...saved, configuration: { ...saved.configuration, reasoningEffort: 'high' } }, 'turn3', 'Fork', value => bindings.push(value));
+  assert.equal((await fork()).id, 'child');
+  assert.deepEqual(p.calls.find(entry => entry.method === 'thread/fork')?.params, {
+    threadId: saved.id, lastTurnId: 'turn3', excludeTurns: true, ephemeral: false, cwd: saved.cwd,
+    model: 'model-a', permissions: 'workspace', approvalPolicy: 'never', config: { model_reasoning_effort: 'high' },
+  });
+  last = 'turn4'; await assert.rejects(fork(), { code: 'fork_identity_mismatch' });
+  last = 'turn3'; parentId = 'other'; await assert.rejects(fork(), { code: 'fork_identity_mismatch' });
+  parentId = saved.id; childId = saved.id; await assert.rejects(fork(), { code: 'fork_identity_mismatch' });
+  assert.deepEqual(bindings.map(binding => binding.id), ['child']);
+  assert.equal(p.calls.some(call => call.method === 'thread/start' || call.method === 'turn/start'), false);
+});
+
 test('Codex web history and live notifications preserve completion evidence and unknown states', async t => {
   const p = await peer(t, request => {
     if (request.method === 'thread/items/list') return { data: [

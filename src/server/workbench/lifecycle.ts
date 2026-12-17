@@ -87,6 +87,7 @@ export class Lifecycle {
   /** Caller persists the deletion intent before cleaning native data. No new work can enter this fence. */
   async quiesceForDeletion(id: string): Promise<Conversation> {
     this.tasks.assertOpen();
+    if (this.store.hasForks(id)) throw new StoreError('conversation_has_forks', 409);
     if (this.gate.preparing(id) || this.gate.busy(id)) throw new StoreError('conversation_busy', 409);
     this.gate.fenceDeletion(id);
     try {

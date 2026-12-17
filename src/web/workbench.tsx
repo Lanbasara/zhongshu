@@ -47,6 +47,10 @@ import { navigation as pageHistory, parseRoute, routeHash, useBackDismiss, type 
 import { AccountBanner, useAccounts } from './harness-accounts.tsx';
 
 const failures: Record<string, string> = {
+  fork_source_unavailable: '当前只能从空闲且配置已核实的 Codex 对话分叉。',
+  fork_turn_unavailable: '无法确认所选轮次已正常完成，请刷新后重新选择。',
+  fork_rejected: 'Codex 拒绝了这次分叉，请检查所选轮次。',
+  fork_unconfirmed: '分叉结果待核实，请先在对话列表查看进度，避免重复创建。',
   conversation_archived: '这段对话已归档，请恢复后继续。',
   workspace_execution_blocked: '工作区正在维护，请先恢复 Agent。',
   workspace_save_in_progress: '工作区正在保存文件，保存结束后可以继续发送。',
@@ -454,6 +458,27 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
   }, [pages, snapshot?.history.liveItems]);
   const showConversation = useCallback((id: string) => { setSelected(id); setCreating(undefined); setView(undefined); setNavigation(false); }, []);
   const choose = useCallback((id: string) => { pageHistory.page(routeHash({ kind: 'conversation', id }), 'push'); showConversation(id); }, [showConversation]);
+  const [forking, setForking] = useState<string>();
+  const forkPending = useRef(false);
+  const fork = useCallback(async (runId: string) => {
+    if (!selected || forkPending.current) return;
+    const gen = generation.current;
+    forkPending.current = true;
+    setForking(runId); setError('');
+    try {
+      const { conversation: child } = await request(`/conversations/${selected}/fork`, conversationResponseSchema,
+        { csrf, body: { id: crypto.randomUUID(), runId } });
+      if (alive.current && selectedRef.current === selected && gen === generation.current) choose(child.id);
+    } catch (error) {
+      if (alive.current && selectedRef.current === selected && gen === generation.current) {
+        if (error instanceof RequestError) report(error);
+        else setError(failures.fork_unconfirmed!);
+      }
+    } finally {
+      forkPending.current = false;
+      if (alive.current) { setForking(undefined); refreshList(value => value + 1); }
+    }
+  }, [selected, csrf, choose, report]);
   /** A draft that became a conversation takes over the draft's entry, so back does not return to an empty draft. */
   const adoptConversation = useCallback((id: string) => { pageHistory.page(routeHash({ kind: 'conversation', id }), 'replace'); showConversation(id); }, [showConversation]);
   const showDraft = useCallback((page: DraftPage) => { setUnavailableNotice(''); setSelected(undefined); setCreating(page); setView(undefined); setReader(false); setNavigation(false); }, []);
@@ -916,6 +941,8 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
               <Transcript items={visible} conversation={selected} onQuote={quote} turnFiles={turnFiles} renderCollaboration={collaboration}
                 activeRun={running ? conversation?.state.runId : undefined} activeFile={readerTarget?.runId !== undefined && readerTarget.conversationId === selected ? { runId: readerTarget.runId, path: readerTarget.path } : undefined}
                 runState={transcriptRunState}
+                onFork={usable && ready && conversation?.harnessId === 'codex' && conversation.state.status === 'idle' && !queueing ? fork : undefined}
+                forking={forking} hasNewer={windowed}
                 workspaceUnavailable={workspaceRemoved} unavailableFiles={unavailableFiles} onOpenFile={openTurnFile} {...(workspaceRemoved ? {} : { onOpenLink: openLinkedFile })}/>
             </AutomationTitles.Provider>
             {windowed && <button className="load-history" disabled={loadingNewer} onClick={() => void loadNewer()}>{loadingNewer ? '正在读取…' : '查看更新的内容'}</button>}
@@ -924,6 +951,7 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
         <div className="composer-region">
           {moreOutput && <button className="new-output" aria-label="有新内容，回到底部" onClick={() => { atBottom.current = true; if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight; setMoreOutput(false); }}>↓ 有新内容</button>}
           {workspaceRemoved && <p className="state-notice">{failures.workspace_removed}</p>}
+          {conversation?.fork && <p className="state-notice">此分叉与原对话共享当前工作区文件，文件不会随分叉回退。</p>}
           {conversation?.state.status === 'interrupted' && <p className="state-notice">本轮已中断。此前启动的后台工具可能仍在运行，已经产生的改动不会撤销。</p>}
           {conversation?.state.status === 'interrupted' && !!conversation.subagents?.running && <p className="state-notice" role="status">
             主 Agent 已停止，仍有 {conversation.subagents.running} 个子 Agent 在运行。{conversation.harnessId === 'dsh' && '它们完成后，DSH 可能让主 Agent 自动继续工作。'}

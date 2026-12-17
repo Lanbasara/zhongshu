@@ -47,6 +47,7 @@
 .message-assistant:hover .message-actions,.message-assistant:focus-within .message-actions,.message-assistant:last-of-type .message-actions { opacity:1; }
 .message-actions button { display:grid; place-items:center; width:28px; height:28px; border-radius:6px; color:var(--zs-text-muted); transition:background var(--zs-duration-response),color var(--zs-duration-response); }
 .message-actions button:hover { background:var(--zs-surface-hover); color:var(--zs-text); }
+.message-actions button.fork-turn { display:inline-flex; align-items:center; gap:4px; width:auto; padding:0 7px; font-size:12px; }
 
 /* Process block: a folded summary line; the reader alone opens it and the steps stay folded too. */
 .process { margin:16px 0; border:1px solid var(--zs-line); border-radius:var(--zs-radius-item); background:var(--zs-surface); font-size:var(--zs-type-control); transition:border-color var(--zs-duration-state); }

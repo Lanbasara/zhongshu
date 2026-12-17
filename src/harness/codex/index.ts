@@ -431,14 +431,48 @@ class CodexAdapter implements HarnessAdapter {
       const model = (await this.catalog()).models.find(value => value.id === selected.configuration.modelId);
       if (!model?.reasoningEfforts?.some(value => value.id === selected.configuration.reasoningEffort)) throw new HarnessError('codex_reasoning_effort_unavailable');
     }
-    const approvalPolicy = approvalPolicyFor(selected.configuration.permissionId);
+    return this.startThread(selected, onBound);
+  }
+
+  async fork(source: Binding, runId: string, title: string, onBound: (binding: Binding) => void): Promise<Binding> {
+    const parent = parse(bindingSchema, source);
+    return this.startThread({ cwd: parent.cwd, configuration: parent.configuration, title: parse(titleSchema, title) }, onBound,
+      { threadId: parent.id, lastTurnId: parse(nativeId, runId), approvalPolicy: parent.details.approvalPolicy });
+  }
+
+  private async startThread(selected: { cwd: string; configuration: Configuration; title?: string }, onBound: (binding: Binding) => void,
+    fork?: { threadId: string; lastTurnId: string; approvalPolicy: string }): Promise<Binding> {
+    const approvalPolicy = fork?.approvalPolicy ?? approvalPolicyFor(selected.configuration.permissionId);
     const config = { ...this.workspaceToolConfig(selected.configuration.permissionId),
       ...(selected.configuration.reasoningEffort ? { model_reasoning_effort: selected.configuration.reasoningEffort } : {}) };
-    const response = await this.rpc.request('thread/start', { ...(Object.keys(config).length ? { config } : {}),
+    const params = { ...(Object.keys(config).length ? { config } : {}),
       cwd: selected.cwd, model: selected.configuration.modelId, permissions: this.nativePermission(selected.configuration.permissionId),
-      approvalPolicy, historyMode: 'paginated', ephemeral: false });
+      approvalPolicy, ephemeral: false };
+    let response: unknown;
+    try {
+      response = fork
+        ? await this.rpc.request('thread/fork', { ...params, threadId: fork.threadId, lastTurnId: fork.lastTurnId, excludeTurns: true })
+        : await this.rpc.request('thread/start', { ...params, historyMode: 'paginated' });
+    } catch (error) {
+      if (fork && error instanceof RpcError && error.nativeCode !== undefined && [-32600, -32601, -32602].includes(error.nativeCode))
+        throw new HarnessError('fork_rejected');
+      throw error;
+    }
     // Persist only identity and requested configuration before examining the remaining native response.
     const identity = parse(z.object({ thread: z.object({ id: nativeId }) }), response);
+    if (fork) {
+      const child = parse(z.object({ thread: z.object({ forkedFromId: nativeId }) }), response);
+      if (identity.thread.id === fork.threadId || child.thread.forkedFromId !== fork.threadId)
+        throw new HarnessError('fork_identity_mismatch');
+      // A host that ignored lastTurnId must not expose later history as a successful fork.
+      const latest = parse(z.object({ data: z.array(turn).length(1) }), await this.rpc.request('thread/turns/list', {
+        threadId: identity.thread.id, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded',
+      })).data[0]!;
+      if (latest.id !== fork.lastTurnId || latest.status !== 'completed') {
+        await this.releaseUnused(identity.thread.id);
+        throw new HarnessError('fork_identity_mismatch');
+      }
+    }
     const binding: Binding = { id: identity.thread.id, cwd: selected.cwd, configuration: selected.configuration, details: { version: 1, approvalPolicy, ...(selected.title ? { title: selected.title } : {}) } };
     let retained = false;
     try {

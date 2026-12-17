@@ -328,6 +328,17 @@ async function main() {
         if (fail) throw new Error('fixture_configuration_failed_after_binding');
         return binding;
       },
+      async fork(source, runId, title, onBound) {
+        const original = checked(source);
+        const end = original.items.findLastIndex(item => item.runId === runId);
+        if (id !== 'codex' || end < 0 || original.items[end]!.status !== 'completed') throw new Error('fixture_invalid_fork');
+        const binding = await this.create({ cwd: source.cwd, configuration: source.configuration, title }, onBound);
+        const child = checked(binding);
+        child.items = original.items.slice(0, end + 1);
+        child.state = { ...child.state, runId };
+        save(child);
+        return binding;
+      },
       async state(binding, target) {
         const value = checked(binding);
         return { ...value.state, ...(target && value.items.some(item => item.runId === target && item.kind === 'assistant' && item.status === 'completed') ? { terminalRunId: target, terminalStatus: 'completed' as const } : {}) };
