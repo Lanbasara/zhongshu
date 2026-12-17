@@ -50,6 +50,7 @@ const failures: Record<string, string> = {
   fork_source_unavailable: '当前只能从空闲且配置已核实的 Codex 对话分叉。',
   fork_turn_unavailable: '无法确认所选轮次已正常完成，请刷新后重新选择。',
   fork_rejected: 'Codex 拒绝了这次分叉，请检查所选轮次。',
+  fork_identity_mismatch: 'Codex 返回的来源或轮末不匹配，已拒绝这次分叉。',
   fork_unconfirmed: '分叉结果待核实，请先在对话列表查看进度，避免重复创建。',
   conversation_archived: '这段对话已归档，请恢复后继续。',
   workspace_execution_blocked: '工作区正在维护，请先恢复 Agent。',

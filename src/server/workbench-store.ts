@@ -416,11 +416,15 @@ export function createWorkbenchStore(db: DatabaseSync, options: { now?: () => nu
           if (source.archived || !source.binding || source.workspaceId !== input.workspaceId || source.cwd !== input.cwd ||
             source.harnessId !== input.harnessId || db.prepare('SELECT 1 FROM workbench_deletions WHERE id=?').get(source.id))
             throw new StoreError('fork_source_unavailable', 409);
-          ordinal = Number(db.prepare('SELECT COALESCE(MAX(fork_number),0)+1 AS n FROM workbench_conversations WHERE fork_source=?').get(source.id)!.n);
-          const suffix = ' · 分叉 ' + ordinal;
+          ordinal = Number(db.prepare('SELECT COALESCE(MAX(fork_number),0) AS n FROM workbench_conversations WHERE fork_source=?').get(source.id)!.n);
+          const titles = new Set(db.prepare('SELECT title FROM workbench_conversations WHERE workspace_id=? AND title LIKE ?')
+            .all(source.workspaceId, '% · 分叉 %').map(row => String(row.title)));
           const base = Array.from(source.title.replace(/ · 分叉 [0-9]+$/u, ''));
-          while (Buffer.byteLength(base.join('') + suffix) > 200) base.pop();
-          title = base.join('').trimEnd() + suffix;
+          do {
+            const suffix = ' · 分叉 ' + (++ordinal);
+            while (Buffer.byteLength(base.join('') + suffix) > 200) base.pop();
+            title = base.join('').trimEnd() + suffix;
+          } while (titles.has(title));
         }
         db.prepare(`INSERT INTO workbench_conversations(id,harness_id,workspace_id,cwd,title,configuration_json,creation_digest,
           readiness,state_json,created_at,automation_id,fork_source,fork_run,fork_number) VALUES(?,?,?,?,?,?,?,'preparing',?,?,?,?,?,?)`).run(input.id, input.harnessId, input.workspaceId,

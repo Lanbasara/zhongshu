@@ -152,12 +152,13 @@ export class Creation {
         await this.observation.observe(id);
         await this.observation.sync(id);
       } catch (error) {
-        if (error instanceof HarnessError && error.code === 'fork_rejected' && !this.bindings.conversation(id).binding) {
-          // Only a definitive rejection before binding can retire this reservation without native deletion.
+        if (error instanceof HarnessError && ['fork_rejected', 'fork_identity_mismatch'].includes(error.code) &&
+          !this.bindings.conversation(id).binding) {
+          // No usable child. Retire only this reservation, never touch an untrusted native identity.
           this.store.deletions.begin(id);
           this.store.deletions.nativeDone(id);
           this.store.deletions.complete(id);
-          throw new StoreError('fork_rejected', 409);
+          throw new StoreError(error.code, 409);
         }
         const reason = error instanceof HarnessError && error.code === 'codex_configuration_mismatch' ? error.code : 'conversation_preparation_incomplete';
         this.store.setConversationState(id, { readiness: 'blocked', error: reason });

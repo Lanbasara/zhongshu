@@ -229,6 +229,48 @@ test('fork waits for proof of a completed turn and protects the source during na
   assert.equal(calls, 1);
 });
 
+test('a mismatched native identity leaves no child or deletion lock, while an unknown result is never retried', async t => {
+  const f = await fixture(t, {}, false, 'codex');
+  const source = f.seed(), runId = 'turn1';
+  f.setState({ ...nativeState, runId, terminalRunId: runId, terminalStatus: 'completed' });
+  f.adapter.fork = async (parent, _run, _title, bind) => { bind(parent); return parent; };
+  const id = randomUUID();
+  await assert.rejects(f.workbench.fork(source, runId, id), { code: 'fork_identity_mismatch' });
+  assert.equal(f.store.getConversation(id), null);
+  assert.equal(f.store.hasForks(source), false);
+  let calls = 0;
+  f.adapter.fork = async () => { calls++; throw new Error('lost receipt'); };
+  const uncertain = randomUUID();
+  for (let attempt = 0; attempt < 2; attempt++)
+    await assert.rejects(f.workbench.fork(source, runId, uncertain), { code: 'fork_unconfirmed' });
+  assert.equal(calls, 1);
+  assert.equal(f.store.getConversation(uncertain)?.readiness, 'blocked');
+  assert.equal(f.store.hasForks(source), true);
+});
+
+test('nested and sibling forks have distinct titles and archived forks still protect their source', async t => {
+  const f = await fixture(t, {}, false, 'codex');
+  const source = f.seed(), runId = 'turn1';
+  f.setState({ ...nativeState, runId, terminalRunId: runId, terminalStatus: 'completed' });
+  f.adapter.fork = async (parent, _run, _title, bind) => {
+    const binding = { ...parent, id: randomUUID() };
+    bind(binding);
+    return binding;
+  };
+  f.adapter.delete = async () => {};
+  const child = await f.workbench.fork(source, runId, randomUUID());
+  const nested = await f.workbench.fork(child.id, runId, randomUUID());
+  const sibling = await f.workbench.fork(source, runId, randomUUID());
+  assert.deepEqual([child, nested, sibling].map(c => c.title), [1, 2, 3].map(n => '<synthetic title> · 分叉 ' + n));
+  assert.equal(nested.fork?.sourceId, child.id);
+  f.store.setArchived(nested.id, true, () => true);
+  await assert.rejects(f.workbench.deleteConversation(child.id), { code: 'conversation_has_forks' });
+  await f.workbench.deleteConversation(nested.id);
+  await f.workbench.deleteConversation(child.id);
+  await f.workbench.deleteConversation(sibling.id);
+  assert.equal(f.store.hasForks(source), false);
+});
+
 test('draft preparation requires authentication and CSRF before native work and keeps native identity private', async t => {
   const f=await fixture(t); const ids:string[]=[];
   f.adapter.prepareDraft=async input=>{ids.push(input.id);return [];};

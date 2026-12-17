@@ -458,25 +458,25 @@ class CodexAdapter implements HarnessAdapter {
         throw new HarnessError('fork_rejected');
       throw error;
     }
-    // Persist only identity and requested configuration before examining the remaining native response.
+    // Only a verified fork may be bound. Never name or reconfigure a foreign thread.
     const identity = parse(z.object({ thread: z.object({ id: nativeId }) }), response);
-    if (fork) {
-      const child = parse(z.object({ thread: z.object({ forkedFromId: nativeId }) }), response);
-      if (identity.thread.id === fork.threadId || child.thread.forkedFromId !== fork.threadId)
-        throw new HarnessError('fork_identity_mismatch');
-      // A host that ignored lastTurnId must not expose later history as a successful fork.
-      const latest = parse(z.object({ data: z.array(turn).length(1) }), await this.rpc.request('thread/turns/list', {
-        threadId: identity.thread.id, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded',
-      })).data[0]!;
-      if (latest.id !== fork.lastTurnId || latest.status !== 'completed') {
-        await this.releaseUnused(identity.thread.id);
-        throw new HarnessError('fork_identity_mismatch');
-      }
-    }
     const binding: Binding = { id: identity.thread.id, cwd: selected.cwd, configuration: selected.configuration, details: { version: 1, approvalPolicy, ...(selected.title ? { title: selected.title } : {}) } };
     let retained = false;
     try {
-      try { onBound(binding); } catch { throw new HarnessError('codex_binding_persistence_failed'); }
+      if (fork) {
+        const child = z.object({ thread: z.object({ forkedFromId: nativeId }) }).safeParse(response);
+        if (!child.success || binding.id === fork.threadId || child.data.thread.forkedFromId !== fork.threadId)
+          throw new HarnessError('fork_identity_mismatch');
+        // Hosts that ignore the cutoff must not expose later turns or an empty thread.
+        const latest = parse(z.object({ data: z.array(turn).max(1) }), await this.rpc.request('thread/turns/list', {
+          threadId: binding.id, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded',
+        })).data[0];
+        if (latest?.id !== fork.lastTurnId || latest.status !== 'completed') throw new HarnessError('fork_identity_mismatch');
+      }
+      try { onBound(binding); } catch (error) {
+        if (fork && error instanceof HarnessError && error.code === 'fork_identity_mismatch') throw error;
+        throw new HarnessError('codex_binding_persistence_failed');
+      }
       this.retain(binding.id); retained = true;
       const started = parse(configuredThread, response);
       if (!matches(binding, started, this.workspaceToolsProfile)) throw new HarnessError('codex_configuration_mismatch');

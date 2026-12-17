@@ -90,6 +90,21 @@ test('Codex forks through the requested turn, verifies ancestry and cutoff, and 
   assert.equal(p.calls.some(call => call.method === 'thread/start' || call.method === 'turn/start'), false);
 });
 
+test('Codex keeps the fork binding but refuses to dispatch with a different native approval policy', async t => {
+  const p = await peer(t, request => {
+    if (request.method === 'thread/fork' || request.method === 'thread/resume')
+      return { ...nativeConfiguration(), approvalPolicy: 'never', thread: { id: 'child', forkedFromId: created.id } };
+    if (request.method === 'thread/turns/list') return { data: [{ id: 'turn3', status: 'completed' }], nextCursor: null };
+    if (request.method === 'thread/read') return { thread: { id: 'child', status: { type: 'idle' } } };
+  });
+  const bound: Binding[] = [];
+  await assert.rejects(p.adapter.fork!(created, 'turn3', 'Fork', value => bound.push(value)), { code: 'codex_configuration_mismatch' });
+  assert.equal(bound[0]?.id, 'child');
+  assert.equal(bound[0]?.details.approvalPolicy, 'on-request');
+  assert.equal((await p.adapter.submit(bound[0]!, { id: crypto.randomUUID(), text: 'unsafe' })).outcome, 'rejected');
+  assert.equal(p.calls.some(call => call.method === 'turn/start' || call.method === 'thread/name/set'), false);
+});
+
 test('Codex web history and live notifications preserve completion evidence and unknown states', async t => {
   const p = await peer(t, request => {
     if (request.method === 'thread/items/list') return { data: [
