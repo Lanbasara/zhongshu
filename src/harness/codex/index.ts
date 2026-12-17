@@ -496,10 +496,13 @@ class CodexAdapter implements HarnessAdapter {
     } finally { if (retained) await this.release(binding.id); else await this.releaseUnused(binding.id); }
   }
 
-  private async terminalRun(binding: Binding, targetRunId: string): Promise<NativeState['terminalStatus']> {
+  private async terminalRun(binding: Binding, targetRunId: string, purpose?: 'fork'): Promise<NativeState['terminalStatus']> {
     const target = parse(nativeId, targetRunId); let next: string | undefined;
     const cursors = new Set<string>();
-    for (let page = 0; page < 10; page++) {
+    // Keep background reconciliation bounded to ten pages. An explicit selection can be much older.
+    // Stop fetching on timeout without assuming the selected turn completed.
+    const deadline = performance.now() + 5_000;
+    for (let page = 0; purpose === 'fork' ? performance.now() < deadline : page < 10; page++) {
       const turns = parse(z.object({ data: z.array(turn).max(100), nextCursor: cursor.nullable() }), await this.rpc.request('thread/turns/list', {
         threadId: binding.id, limit: 100, sortDirection: 'desc', itemsView: 'notLoaded', ...(next ? { cursor: next } : {}),
       }));
@@ -512,12 +515,12 @@ class CodexAdapter implements HarnessAdapter {
     return undefined;
   }
 
-  async state(input: Binding, targetRunId?: string): Promise<NativeState> {
+  async state(input: Binding, targetRunId?: string, purpose?: 'fork'): Promise<NativeState> {
     const binding = parse(bindingSchema, input);
     this.retain(binding.id);
     try {
       const verified = await this.load(binding);
-      const terminalStatus = targetRunId ? await this.terminalRun(binding, targetRunId) : undefined;
+      const terminalStatus = targetRunId ? await this.terminalRun(binding, targetRunId, purpose) : undefined;
       // Read the current run, queue and status after the target lookup. A later
       // native notification turn must not reuse an idle snapshot from before it.
       const turns = parse(z.object({ data: z.array(turn).max(100), nextCursor: cursor.nullable() }), await this.rpc.request('thread/turns/list', { threadId: binding.id, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' }));

@@ -463,6 +463,19 @@ test('Codex target proof requires an exact terminal record and remains bounded w
   assert.equal(missing.status, 'idle'); assert.equal(missing.terminalRunId, undefined); assert.equal(pages, 10);
 });
 
+test('an explicit fork can prove a selected turn beyond the background reconciliation window', async t => {
+  const p = await peer(t, request => {
+    if (request.method !== 'thread/turns/list') return undefined;
+    const offset = Number(request.params.cursor ?? 0);
+    const data = Array.from({ length: Number(request.params.limit) }, (_, i) => ({ id: 'run-' + (offset + i), status: 'completed' }));
+    return { data, nextCursor: offset < 1000 ? String(offset + data.length) : null };
+  });
+  const state = await p.adapter.state(saved, 'run-1001', 'fork');
+  assert.equal(state.terminalRunId, 'run-1001');
+  assert.equal(state.terminalStatus, 'completed');
+  assert.equal(state.runId, 'run-0');
+});
+
 test('Watch streams stable live items, refuses requests it cannot answer, reports unavailability and releases without cancelling', async t => {
   const p = await peer(t);
   const changes: NativeChange[] = [];

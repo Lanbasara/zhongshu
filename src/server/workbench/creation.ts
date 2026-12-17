@@ -129,7 +129,7 @@ export class Creation {
       const adapter = this.bindings.adapter(source);
       if (source.harnessId !== 'codex' || !source.binding || !adapter.fork) throw new StoreError('fork_source_unavailable', 409);
       // A displayed message or a marker from another conversation is not evidence of a completed turn.
-      const state = await adapter.state(source.binding, runId);
+      const state = await adapter.state(source.binding, runId, 'fork');
       this.tasks.assertOpen();
       const current = this.bindings.conversation(sourceId);
       this.gate.assertDispatchable(current);
