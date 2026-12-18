@@ -392,6 +392,14 @@ export const productMigrations: Migration[] = [{ version: 2, sql: `
 ` }, { version: 31, sql: `
   ALTER TABLE workbench_conversations ADD COLUMN fork_request TEXT;
   ALTER TABLE workbench_conversations ADD COLUMN fork_pending INTEGER NOT NULL DEFAULT 0;
+` }, { version: 32, sql: `
+  CREATE TABLE workbench_compactions (
+    id TEXT PRIMARY KEY,
+    conversation_id TEXT NOT NULL REFERENCES workbench_conversations(id) ON DELETE CASCADE,
+    result TEXT NOT NULL DEFAULT 'unknown',
+    created_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX workbench_compactions_conversation ON workbench_compactions(conversation_id);
 ` }];
 
 /** Runs inside restoreDatabase's private staging transaction, before the database is published. */

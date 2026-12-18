@@ -1,8 +1,8 @@
 import { isAbsolute, normalize } from 'node:path';
 import { z } from 'zod';
-import type { QueueDelivery, RequestAnswer, TeamView } from '../../shared/workbench.ts';
+import type { CompactResult, QueueDelivery, RequestAnswer, TeamView } from '../../shared/workbench.ts';
 import { subagentIdSchema, subagentLimit } from '../../shared/workbench.ts';
-import { HarnessError } from '../types.ts';
+import { canCompact, HarnessError } from '../types.ts';
 import type { Binding, Catalog, Configuration, HarnessAdapter, HarnessInput, HistoryPage, LoginCompletion, LoginStart, NativeAccount, NativeChange, NativeItem, NativeRequest, NativeState, NativeSubagent, Receipt, SubagentHistory, SubagentSnapshot } from '../types.ts';
 import { Connection, NativeRejection, readLaunchFile, type Interaction } from './connection.ts';
 import { dshAutomations } from './automations.ts';
@@ -112,6 +112,20 @@ export function createDshAdapter(options: { launchFile: string }): HarnessAdapte
       return entry.command && request.approval ? { ...request, approval: { ...request.approval, command: entry.command } } : request;
     }).sort((left, right) => left.createdAt - right.createdAt);
   }
+  async function compact(input: Binding): Promise<CompactResult> {
+    const binding = checkBinding(input);
+    const current = await state(binding);
+    if (!canCompact(current) || (await requests(binding)).length) return 'rejected';
+    try {
+      // Unlike Codex this call waits for the summarizer. A successful no-op has no summary event.
+      const reply = await connection.call('commands/execute', { agentId: binding.id, line: '/compact', submittedAttachments: [] }, 120_000);
+      const { result } = z.object({ result: z.object({ kind: z.enum(['success', 'error']), text: z.string().optional(),
+        sourceEventSeq: z.number().int().nonnegative().optional() }) }).parse(reply);
+      if (result.kind === 'error') return 'rejected';
+      if (result.sourceEventSeq !== undefined) return 'completed';
+      return result.text === 'No compactable history yet.' ? 'empty' : 'unknown';
+    } catch (error) { return error instanceof NativeRejection ? 'rejected' : 'unknown'; }
+  }
   /** Native Plan mode is session state; `/plan` and `/plan off` set it, and repeating either is harmless. */
   async function setPlan(input: Binding, active: boolean): Promise<Receipt> {
     const binding = checkBinding(input);
@@ -214,7 +228,7 @@ export function createDshAdapter(options: { launchFile: string }): HarnessAdapte
     return { bytes, pages, records: current.records };
   }
 
-  async function state(binding: Binding, targetRunId?: string, purpose?: 'fork'): Promise<NativeState> {
+  async function state(binding: Binding, targetRunId?: string, purpose?: 'fork' | 'delivery'): Promise<NativeState> {
     try {
       // Proving a cut must not wake the source to process queued work or recover a turn.
       const activate = purpose !== 'fork';
@@ -853,7 +867,7 @@ export function createDshAdapter(options: { launchFile: string }): HarnessAdapte
     await start(); return dispose;
   }
 
-  return { id: 'dsh', earlyInput: 'soon', planMode: 'native', setPlan, catalog, account, startLogin, completeLogin, cancelLogin,
+  return { id: 'dsh', earlyInput: 'soon', planMode: 'native', setPlan, compact, catalog, account, startLogin, completeLogin, cancelLogin,
     normalizeConfiguration(configuration) {
       const selected = selectedModel(configuration);
       return { ...configuration, modelId: modelId({ provider: selected.provider, model: selected.model }),

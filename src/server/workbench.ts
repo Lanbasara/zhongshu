@@ -194,6 +194,7 @@ export class Workbench {
 
   // Sending, stopping, Plan and skills.
   enqueue(input: OperationInput) { return this.desks.execution.enqueue(input); }
+  compact(id: string, operationId: string) { return this.desks.execution.compact(id, operationId); }
   reconcile(id: string): Promise<void> { return this.desks.execution.reconcile(id); }
   validateReferences(conversation: Conversation, input: OperationInput): Promise<void> { return this.desks.execution.validateReferences(conversation, input); }
   skills(id: string) { return this.desks.execution.skills(id); }

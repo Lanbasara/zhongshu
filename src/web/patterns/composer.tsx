@@ -10,7 +10,7 @@ export type ComposerViewProps = {
   value: string; onChange(value: string): void; onSend(): void; onStop(): void;
   onImages(files: File[]): void; onFiles(): void;
   editDisabled: boolean; imagesDisabled: boolean; filesDisabled: boolean; sendDisabled: boolean;
-  sending: boolean; running: boolean; queueing?: boolean; model: string; reasoningEffort?: string; agentPreset?: string; permission: string; configurationNote: string;
+  sending: boolean; running: boolean; queueing?: boolean; submitLabel?: string; model: string; reasoningEffort?: string; agentPreset?: string; permission: string; configurationNote: string;
   queue?: ReactNode; materials?: ReactNode; hasMaterials: boolean; error?: string;
   renderEditor?(props: ComponentPropsWithRef<'textarea'>): ReactNode;
   footerDetails?: ReactNode;
@@ -23,7 +23,7 @@ export type ComposerViewProps = {
 export function ComposerView(props: ComposerViewProps) {
   const { value, onChange, onSend, onStop, onImages, onFiles, editDisabled, imagesDisabled, filesDisabled, sendDisabled, sending, running, queueing, model, reasoningEffort, permission, configurationNote, queue, materials, hasMaterials, error } = props;
   const canSubmit = !sendDisabled && (!running || queueing);
-  const sendLabel = queueing ? '加入队列' : '发送消息';
+  const sendLabel = props.submitLabel ?? (queueing ? '加入队列' : '发送消息');
   const field = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const depth = useRef(0);
@@ -99,6 +99,6 @@ export function ComposerView(props: ComposerViewProps) {
       {dragging && !imagesDisabled && <div className="writing-drop"><ImagePlus size={24}/><span>松开，添加图片</span></div>}
     </form>
     </div>
-    <div className="writing-footnote"><span title={configurationNote}><ShieldCheck size={12}/>{permission}</span>{props.footerDetails}<span id={hintId}><kbd>⌘ / Ctrl</kbd><kbd>↵</kbd>{queueing ? '排队' : '发送'}</span></div>
+    <div className="writing-footnote"><span title={configurationNote}><ShieldCheck size={12}/>{permission}</span>{props.footerDetails}<span id={hintId}><kbd>⌘ / Ctrl</kbd><kbd>↵</kbd>{props.submitLabel ?? (queueing ? '排队' : '发送')}</span></div>
   </div>;
 }

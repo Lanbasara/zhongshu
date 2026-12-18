@@ -126,6 +126,12 @@ async function host(requestLimit = 1024 * 1024) {
         }
         case 'commands/execute': {
           assert.ok(session);
+          if (args.line === '/compact') {
+            value = { commandId: randomUUID(), result: session.turn
+              ? { kind: 'success', text: 'Compacted history', sourceEventSeq: 0 }
+              : { kind: 'success', text: 'No compactable history yet.' } };
+            break;
+          }
           if (args.line === '/plan' || args.line === '/plan off') {
             // Native plan mode is session state; a change requested between turns waits for the next turn.
             const active = args.line === '/plan'; session.plan = { active, pending: false }; append(session, 'plan/mode', { active });
@@ -1005,6 +1011,22 @@ test('DSH refuses forwarded requests it cannot present instead of leaving the tu
     assert.ok(changes.some(change => change.type === 'item' && change.item.kind === 'notice'));
     assert.deepEqual(await context.adapter.requests!(binding), []);
   } finally { await context.close(); }
+});
+
+test('DSH distinguishes empty history from actual native compaction and refuses a running turn', async t => {
+  const context = await setup();
+  t.after(() => context.close());
+  const binding = await context.create();
+  assert.equal(await context.adapter.compact!(binding), 'empty');
+  const native = context.fixture.sessions.get(binding.id)!;
+  await context.adapter.submit(binding, { id: randomUUID(), text: 'Synthetic first turn' });
+  assert.equal(await context.adapter.compact!(binding), 'rejected');
+  native.open = null;
+  context.fixture.append(native, 'turn/end', { turn: native.turn, reason: { kind: 'completed' } });
+  assert.equal(await context.adapter.compact!(binding), 'completed');
+  const calls = context.fixture.calls.filter(call => call.method === 'commands/execute' && call.args.line === '/compact');
+  assert.deepEqual(calls.map(call => call.args), Array(2).fill({ agentId: binding.id, line: '/compact', submittedAttachments: [] }));
+  assert.equal(context.fixture.calls.filter(call => call.method === 'session/prompt').length, 1);
 });
 
 // Plan mode (ADR 0016): native session state set by /plan and /plan off; the plan review is a forwarded question.

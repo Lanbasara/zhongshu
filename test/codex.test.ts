@@ -70,6 +70,33 @@ async function peer(t: TestContext, override?: (request: Request, socket: WebSoc
 }
 async function until(predicate: () => boolean) { for (let tries = 0; tries < 100; tries++) { if (predicate()) return; await delay(20); } assert.fail('Expected protocol observation did not arrive'); }
 
+test('Codex requests native compaction only on the idle bound thread, without sending a message', async t => {
+  let busy = false;
+  const p = await peer(t, request => {
+    if (request.method === 'thread/compact/start') return {};
+    if (busy && request.method === 'thread/read') return { thread: { id: saved.id, status: { type: 'active' } } };
+  });
+  assert.equal(await p.adapter.compact!(saved), 'started');
+  busy = true;
+  assert.equal(await p.adapter.compact!(saved), 'rejected');
+  assert.deepEqual(p.calls.filter(call => call.method === 'thread/compact/start').map(call => call.params), [{ threadId: saved.id }]);
+  assert.equal(p.calls.some(call => call.method === 'turn/start'), false);
+});
+
+test('Codex distinguishes a standalone compaction turn from automatic compaction inside a message turn', async t => {
+  let standalone = true;
+  const p = await peer(t, request => {
+    if (request.method === 'thread/items/list') return NO_RESPONSE;
+    if (request.method === 'thread/turns/list') return { data: [{ id: 'later', status: 'completed',
+      items: !standalone && request.params.itemsView === 'summary' ? [userItem('scheduled').item] : [] }], nextCursor: null };
+  });
+  assert.equal((await p.adapter.state(saved, 'later', 'delivery')).terminalRunId, undefined);
+  assert.equal((await p.adapter.state(saved, 'later')).terminalRunId, 'later');
+  standalone = false;
+  assert.equal((await p.adapter.state(saved, 'later', 'delivery')).terminalRunId, 'later');
+  assert.ok(!p.calls.some(call => call.method === 'thread/items/list'));
+});
+
 test('Codex discovers the previous closed turn and selected earlier turns without activating the source', async t => {
   const turns = [{ id: 'fourth', status: 'inProgress' }];
   const p = await peer(t, request => {

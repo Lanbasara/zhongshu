@@ -48,6 +48,7 @@ import { AccountBanner, useAccounts } from './harness-accounts.tsx';
 import { useForks } from './forks.tsx';
 
 const failures: Record<string, string> = {
+  compact_busy: '正在压缩上下文，请稍后再发送。',
   fork_source_unavailable: '原对话或配置暂时无法核实，请刷新状态。',
   fork_turn_unavailable: '无法确认所选轮次已结束。可刷新状态或手动选择其他已结束的轮次。',
   fork_rejected: '原生服务拒绝从这一轮分叉。可手动选择其他已结束的轮次。',
@@ -148,6 +149,7 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
   const [newer, setNewer] = useState<{ cursor: string | null; firstRun?: string }[]>([]);
   const items = useMemo(() => pageItems(pages), [pages]);
   const [draft, setDraft] = useState<Draft>({ text: '' });
+  const [draftOwner, setDraftOwner] = useState<string>();
   const [creating, setCreating] = useState<DraftPage | undefined>(() => opened.kind === 'draft' ? { id: opened.id } : undefined);
   const [continuing, setContinuing] = useState<NewDraft[]>();
   const [addedWorkspace,setAddedWorkspace]=useState<string>();
@@ -342,6 +344,8 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
     generation.current++; requestSerial.current++; viewController.current?.abort(); viewController.current = new AbortController();
     setSnapshot(undefined); snapshotRef.current = undefined; liveView.current = undefined; liveLog.current = []; stateRevision.current = 0; pendingScope.current = undefined; setPages([]); setNewer([]); pagesRef.current = []; newerRef.current = []; setUnavailableFiles(new Set()); setError(''); setMoreOutput(false); atBottom.current = true;
     const next = selected ? readDraft(selected) : { text: '' }; draftRef.current = next; setDraft(next);
+    // Mount the composer only once the selected conversation's own pending receipts are loaded.
+    setDraftOwner(selected);
     if (selected) { setUnavailableNotice(''); void loadRef.current(selected, true); }
     const notice = arrivalNotice.current; arrivalNotice.current = undefined;
     if (notice && notice.id === selected) setError(notice.message);
@@ -1024,7 +1028,10 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
             onChange={planning.change} onChanged={() => scheduleRefresh(conversation.id)}/>}
           {conversation && snapshot?.conversation.id === conversation.id && !!snapshot.requests?.length && <ConversationRequests conversation={conversation} requests={snapshot.requests} csrf={csrf}
             report={report} onNotice={setError} onReload={() => { if (selected) void load(selected); }} onOpenAgent={agentId => openSubagents(agentId)}/>}
-          {!workspaceRemoved && !conversation?.archived && <Composer key={selected} conversation={selected} csrf={csrf} draft={draft} onChange={updateDraft}
+          {draftOwner === selected && !workspaceRemoved && !conversation?.archived && <Composer key={selected} conversation={selected} csrf={csrf} draft={draft} onChange={updateDraft}
+            canCompact={!!ready && conversation?.state.status === 'idle' && !queueing && !queue?.entries.length &&
+              !planning.changing && !conversation.plan?.pending && !snapshot?.requests?.some(r => r.status === 'open')}
+            onCompaction={title => { pushToast({ title }); scheduleRefresh(selected); }}
             onSend={() => { if (ready || draft.pending) void send(); }} onStop={() => void stop()} onFiles={() => setPickingFile(true)}
             ready={ready} sending={sending} running={running} queueing={queueing}
             skillsEnabled={conversation?.id === selected && !!usable} usage={conversation?.id === selected ? snapshot?.usage : undefined}

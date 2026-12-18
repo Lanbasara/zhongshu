@@ -101,6 +101,7 @@ export class Queue implements Participant {
           throw new StoreError('operation_needs_reconciliation', 409);
       }
       this.gate.assertNotDeleting(id);
+      if (command.action === 'add') this.gate.assertNotCompacting(id);
       this.store.changeQueue(id, command);
       if (!this.gate.executionBlocked(conversation.cwd)) this.tasks.launch(this.observation.restore(id));
     }

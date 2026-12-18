@@ -35,7 +35,8 @@
   text-align: start;
 }
 .writing-skill[aria-selected=true] { background: var(--zs-surface-press); }
-.writing-skill[aria-selected=false]:hover { background: var(--zs-surface-hover); }
+.writing-skill[aria-selected=false]:enabled:hover { background: var(--zs-surface-hover); }
+.writing-skill:disabled { cursor: not-allowed; color: var(--zs-text-muted); }
 .writing-skill svg { color: var(--zs-text-secondary); }
 .writing-skill strong, .writing-skill small {
   display: block;

@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { ServerResponse } from 'node:http';
 import { z } from 'zod';
-import { forkPointsSchema, forksSchema } from '../shared/workbench.ts';
+import { compactResponseSchema, forkPointsSchema, forksSchema } from '../shared/workbench.ts';
 import { attentionSchema, conversationManagementSchema, conversationSearchSchema, createConversationSchema, enqueueOperationSchema, forkConversationSchema, historyCursorSchema, historyPageSchema, identifierSchema, queueCommandSchema, storageSchema, workbenchConfigurationSchema,
   subagentHistorySchema, subagentIdSchema, subagentListSchema, subagentStopResponseSchema, answerRequestSchema, requestAnswerResponseSchema, requestIdSchema, conversationResponseSchema,
   workspaceAddSchema, workspaceBrowseSchema, workspaceDirectoryListSchema, workspaceIdSchema, workspaceManagementSchema } from '../shared/workbench.ts';
@@ -352,6 +352,19 @@ export function createWorkbenchHttp(workbench: Workbench, input: Partial<z.input
         const { id, answer } = parse(z.object({ id: z.uuid(), answer: z.uuid() }).strict(), request.params);
         parse(noQuery, request.body ?? {});
         return json(reply, requestAnswerResponseSchema.parse({ answer: await workbench.reconcileAnswer(id, answer) }));
+      });
+      privateApp.get('/conversations/:id/compact/:operationId', async (request, reply) => {
+        parse(noQuery, request.query);
+        const { id, operationId } = parse(z.object({ id: z.uuid(), operationId: z.uuid() }).strict(), request.params);
+        const result = workbench.store.compactionResult(id, operationId);
+        if (!result) throw new StoreError('operation_not_found', 404);
+        return json(reply, compactResponseSchema.parse({ result }));
+      });
+      privateApp.post('/conversations/:id/compact', { bodyLimit: 4096 }, async (request, reply) => {
+        parse(noQuery, request.query);
+        const { id } = parse(uuidParams, request.params);
+        const { id: operationId } = parse(uuidParams, request.body);
+        return json(reply, compactResponseSchema.parse({ result: await workbench.compact(id, operationId) }));
       });
       // ADR 0016: Plan mode is not fixed configuration; it changes only between turns.
       privateApp.post('/conversations/:id/plan', { bodyLimit: 4096 }, async (request, reply) => {

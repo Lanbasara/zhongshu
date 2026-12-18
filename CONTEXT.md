@@ -19,6 +19,8 @@ _Avoid_：会话（session）、聊天（channel）
 提供 Agent 执行、工具、上下文及原生子 Agent 能力的运行系统。当前接入 Codex App Server 与 DSH Web Host。
 _Avoid_：Agent 后端、原生服务（作为业务概念时）
 
+**上下文压缩（Context compaction）** 指 **Harness** 用摘要替代部分早期内容，为同一段**对话**的后续交流腾出上下文空间。它可以由 **Harness** 自动触发，也可以由用户手动发起。
+
 **主 Agent（Main agent）**：
 一段对话直接对应的原生执行者，接收用户的输入，并可在执行中派生子 Agent。
 _Avoid_：根会话、lead（作为通用业务概念时）

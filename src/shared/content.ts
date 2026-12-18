@@ -21,6 +21,10 @@ export const skillOptionSchema = z.object({ id: skillId, name: skillLabel, label
 export const skillCatalogSchema = z.object({ skills: z.array(skillOptionSchema).max(500) }).strict();
 const skillReferenceSchema = z.object({ id: skillId, label: skillLabel, start: z.number().int().min(0).max(16_000), end: z.number().int().min(1).max(16_000) }).strict();
 export const inputFields = { ...contentFields, skills: z.array(skillReferenceSchema).max(skillLimit).optional() };
+/** Only the first word can invoke the command. Inline mentions and paths are ordinary text. */
+export function isCompactCommand(text: string): boolean {
+  return /^\/compact(?:\s|$)/u.test(text.trimStart());
+}
 export type SkillOption = z.infer<typeof skillOptionSchema>;
 export type SkillReference = z.infer<typeof skillReferenceSchema>;
 export const skillLabelText = (label: string) => `⬡ ${label}`;

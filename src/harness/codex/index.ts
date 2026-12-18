@@ -1,13 +1,13 @@
 import { basename, isAbsolute, normalize } from 'node:path';
 import { z } from 'zod';
-import { HarnessError } from '../types.ts';
+import { canCompact, HarnessError } from '../types.ts';
 import type { AccountEvent, Binding, Catalog, Configuration, HarnessAdapter, LoginStart, HarnessInput, NativeAccount, HistoryPage, NativeChange, NativeItem, NativeRequest, NativeState, NativeSubagent, Receipt, SubagentHistory, SubagentSnapshot } from '../types.ts';
 import { CodexRpc, RpcError, type ServerRequest } from './rpc.ts';
 import { answerableMethods, parseServerRequest, type Parsed } from './requests.ts';
 import { imageSchema, inputFields } from '../../shared/content.ts';
 import { base64Length, imageCountLimit, imageUploadLimit } from '../../shared/image-limits.ts';
 import { revisionSchema, skillRequiresNextTurn, subagentIdSchema, subagentLimit } from '../../shared/workbench.ts';
-import type { QueueDelivery, RequestAnswer } from '../../shared/workbench.ts';
+import type { CompactResult, QueueDelivery, RequestAnswer } from '../../shared/workbench.ts';
 import { configuredThread, cursor, itemsPage, mapItem, nativeId, nativeItem, record, threadStatus, turn } from './protocol.ts';
 import { nativeSkill, resolveSkillInput, skillOptions, type NativeSkill } from '../skills.ts';
 
@@ -40,6 +40,9 @@ const timedTurn = turn.extend({ startedAt: seconds.nullish(), completedAt: secon
 // Unknown outcomes invalidate only their own turn. Keep IDs and paging strict.
 const indexedTurn = turn.extend({ status: turn.shape.status.or(z.literal('unknown')).catch('unknown') });
 const turnIndex = z.object({ data: z.array(indexedTurn).max(100), nextCursor: cursor.nullable() });
+const latestTurn = z.object({ data: z.array(indexedTurn.extend({
+  items: z.array(z.object({ type: nativeId })).optional(),
+})).max(1) });
 const firstLine = (value: string, bytes: number) => { const line = value.trim().split('\n')[0] ?? ''; return Buffer.byteLength(line) <= bytes ? line : line.slice(0, Math.floor(bytes / 3)) + '…'; };
 const queuePage = z.object({ data: z.array(queuedMessage).max(100) });
 const userInput = (operation: z.infer<typeof operationSchema>) => [
@@ -557,16 +560,22 @@ class CodexAdapter implements HarnessAdapter {
     return undefined;
   }
 
-  async state(input: Binding, targetRunId?: string, purpose?: 'fork'): Promise<NativeState> {
+  async state(input: Binding, targetRunId?: string, purpose?: 'fork' | 'delivery'): Promise<NativeState> {
     const binding = parse(bindingSchema, input);
     this.retain(binding.id);
     try {
       const verified = await this.load(binding);
-      const terminalStatus = targetRunId ? await this.terminalRun(binding, targetRunId, purpose) : undefined;
+      let terminalStatus = targetRunId && purpose !== 'delivery' ? await this.terminalRun(binding, targetRunId, purpose) : undefined;
       // Read the current run, queue and status after the target lookup. A later
       // native notification turn must not reuse an idle snapshot from before it.
-      const turns = parse(turnIndex, await this.rpc.request('thread/turns/list', { threadId: binding.id, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' }));
+      const turns = parse(latestTurn, await this.rpc.request('thread/turns/list', { threadId: binding.id, limit: 1,
+        sortDirection: 'desc', itemsView: purpose === 'delivery' ? 'summary' : 'notLoaded' }));
       const latest = turns.data[0];
+      // A standalone /compact has a turn but no delivered message. Verify from the turn summary
+      // even if the separate history page is unavailable. Automatic compaction keeps the message.
+      if (purpose === 'delivery' && latest && latest.id === targetRunId && latest.status !== 'unknown' &&
+        latest.status !== 'inProgress' && latest.items?.some(item => item.type === 'userMessage' || item.type === 'agentMessage'))
+        terminalStatus = latest.status;
       let pendingInputs = 0; let next: string | undefined;
       for (let page = 0; page < 10; page++) {
         const queue = parse(z.object({ data: z.array(z.unknown()).max(100), nextCursor: cursor.nullable() }), await this.rpc.request('thread/queue/list', { threadId: binding.id, limit: 100, ...(next ? { cursor: next } : {}) }));
@@ -657,6 +666,20 @@ class CodexAdapter implements HarnessAdapter {
     if (!resolved) return;
     return [...userInput({ ...operation, text: resolved.text }), ...resolved.skills.map(skill => ({ type: 'skill', name: skill.name, path: skill.path }))];
   }
+  async compact(input: Binding): Promise<CompactResult> {
+    const binding = parse(bindingSchema, input);
+    this.retain(binding.id);
+    try {
+      const current = await this.state(binding);
+      if (!canCompact(current) || (await this.requests(binding)).length) return 'rejected';
+      // The empty acknowledgement only starts a turn. Completion comes from contextCompaction items.
+      const result = await this.rpc.request('thread/compact/start', { threadId: binding.id });
+      return z.object({}).strict().safeParse(result).success ? 'started' : 'unknown';
+    } catch (error) {
+      return error instanceof RpcError && error.nativeCode !== undefined ? 'rejected' : 'unknown';
+    } finally { await this.release(binding.id); }
+  }
+
   async submit(input: Binding, rawOperation: HarnessInput): Promise<Receipt> {
     const binding = parse(bindingSchema, input); const operation = parse(operationSchema, rawOperation);
     this.retain(binding.id);

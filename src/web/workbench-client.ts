@@ -10,7 +10,7 @@ export class RequestError extends Error {
 }
 const refusedCodes = new Set(['conversation_archived', 'workspace_save_in_progress', 'workspace_execution_blocked', 'workspace_removed', 'workspace_remove_busy',
   'workspace_directory_changed', 'workspace_directory_unavailable', 'workspace_identity_unavailable', 'operation_needs_reconciliation', 'file_reference_unavailable',
-  'file_reference_forbidden', 'quote_source_changed', 'image_reference_changed', 'image_unavailable', 'queue_full', 'queue_mode_unavailable']);
+  'file_reference_forbidden', 'quote_source_changed', 'image_reference_changed', 'image_unavailable', 'queue_full', 'queue_mode_unavailable', 'compact_busy']);
 /** The server refused a send before recording it: nothing will run, so the input goes back to the person, editable. */
 export function sendRefused(reason: unknown): reason is RequestError {
   return reason instanceof RequestError && ([400, 413].includes(reason.status) || refusedCodes.has(reason.code));
@@ -37,7 +37,10 @@ export async function request<T>(path: string, schema: z.ZodType<T>, options: { 
 
 const prefix = 'zhongshu:draft:v1:';
 const draftContent = z.object({ text: z.string().max(16_000), ...inputFields });
-const draftSchema = draftContent.extend({ pending: draftContent.extend({ id: z.uuid(), queued: z.literal(true).optional() }).refine(validSkillSpans).optional() }).refine(validSkillSpans);
+const draftSchema = draftContent.extend({
+  compactId: z.uuid().optional(),
+  pending: draftContent.extend({ id: z.uuid(), queued: z.literal(true).optional() }).refine(validSkillSpans).optional(),
+}).refine(validSkillSpans);
 export type Draft = z.infer<typeof draftSchema>;
 export function sameInput(a: InputContent, b: InputContent): boolean {
   return a.text === b.text && JSON.stringify(a.images ?? []) === JSON.stringify(b.images ?? []) &&

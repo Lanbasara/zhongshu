@@ -142,6 +142,9 @@ export type NativeState = {
   /** Set by Workbench, never by an adapter: the verified result of a later run Zhongshu did not start (ADR 0021). */
   latest?: { runId: string; status: 'completed' | 'interrupted' | 'failed' };
 };
+export function canCompact(state: NativeState): boolean {
+  return state.configurationVerified && state.status === 'idle' && !state.pendingInputs && !state.plan?.pending;
+}
 export type HistoryPage = {
   /** Chronological within each page. Default is the latest page. */
   items: NativeItem[];
@@ -207,6 +210,8 @@ export interface HarnessAdapter {
   readonly planMode?: 'per-turn' | 'native';
   /** Turn native Plan mode on or off (`native` Harnesses). Repeating the same request is harmless. */
   setPlan?(binding: Binding, active: boolean): Promise<Receipt>;
+  /** Manual compaction may acknowledge the start before the native summary exists. */
+  compact?(binding: Binding): Promise<import('../shared/workbench.ts').CompactResult>;
   catalog(): Promise<Catalog>;
   /** Verify the account with the vendor. Rejects when the Host cannot be reached. */
   account?(): Promise<NativeAccount>;
@@ -234,8 +239,9 @@ export interface HarnessAdapter {
   forkPoints?(source: Binding, runIds: string[]): Promise<import('../shared/workbench.ts').ForkPoints>;
   /** Complete setup on a verified existing identity, never issue a second fork request. */
   finishFork?(child: Binding): Promise<void>;
-  /** A target may precede the current/latest run (for example a later native notification turn). Never infer its terminal result from that ordering. */
-  state(binding: Binding, targetRunId?: string, purpose?: 'fork'): Promise<NativeState>;
+  /** A target may precede the latest run. Never infer its terminal result from that ordering.
+   * Delivery verification requires evidence of a message, not just a maintenance turn. */
+  state(binding: Binding, targetRunId?: string, purpose?: 'fork' | 'delivery'): Promise<NativeState>;
   history(binding: Binding, olderCursor?: string, limit?: number): Promise<HistoryPage>;
   /** operationId is retained in the native message for reconciliation. Never auto-resend. */
   submit(binding: Binding, operation: HarnessInput): Promise<Receipt>;

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { contentFields, inputFields, recordedFilePath, toolSchema, validSkillSpans, type InputContent } from './content.ts';
+import { contentFields, inputFields, isCompactCommand, recordedFilePath, toolSchema, validSkillSpans, type InputContent } from './content.ts';
 
 const utf8 = new TextEncoder();
 const boundedText = (bytes: number) => z.string().max(bytes).refine(value => utf8.encode(value).byteLength <= bytes);
@@ -59,6 +59,9 @@ export const conversationSchema = z.object({
   /** The native automation that created this conversation (ADR 0021); such conversations sit under their automation. */
   automationId: boundedText(240).optional(),
 }).strict();
+export const compactResultSchema = z.enum(['started', 'completed', 'empty', 'rejected', 'unknown']);
+export type CompactResult = z.infer<typeof compactResultSchema>;
+export const compactResponseSchema = z.object({ result: compactResultSchema }).strict();
 const operationStatusSchema = z.enum(['queued', 'dispatching', 'accepted', 'unknown', 'rejected']);
 export const subagentStopSchema = z.object({ id: z.uuid(), status: operationStatusSchema, reason: boundedText(4096).nullable(), updatedAt: revisionSchema }).strict();
 export const subagentSchema = z.object({
@@ -142,6 +145,8 @@ export const conversationSearchSchema = z.object({
 }).strict().refine(query => !(query.workspaceId && query.unregistered));
 export const messagePayload = z.object({ text: boundedText(48 * 1024).max(16_000), ...inputFields }).strict()
   .refine(v => v.text.trim() || v.images?.length || v.references?.length).refine(validSkillSpans);
+// Keep historical rows readable. Only new user submissions reserve the command.
+const submittedMessage = messagePayload.refine(input => !isCompactCommand(input.text));
 export const earlyModeSchema = z.enum(['current', 'soon']);
 export const queueDeliverySchema = z.discriminatedUnion('mode', [
   z.object({ mode: z.literal('next') }).strict(),
@@ -151,8 +156,8 @@ export const queueDeliverySchema = z.discriminatedUnion('mode', [
 export const queueLimit = 20;
 const queueIdentity = { entryId: z.uuid(), version: revisionSchema };
 export const queueCommandSchema = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('add'), entryId: z.uuid(), content: messagePayload }).strict(),
-  z.object({ action: z.literal('edit'), ...queueIdentity, content: messagePayload }).strict(),
+  z.object({ action: z.literal('add'), entryId: z.uuid(), content: submittedMessage }).strict(),
+  z.object({ action: z.literal('edit'), ...queueIdentity, content: submittedMessage }).strict(),
   z.object({ action: z.literal('remove'), ...queueIdentity }).strict(),
   z.object({ action: z.literal('send'), ...queueIdentity, operationId: z.uuid(), mode: earlyModeSchema, target: identifierSchema }).strict(),
   z.object({ action: z.literal('resume'), version: revisionSchema }).strict(),
@@ -176,7 +181,7 @@ export type QueueView = z.infer<typeof queueViewSchema>;
 export type QueuePause = z.infer<typeof queuePauseSchema>;
 const stopPayload = z.object({ runId: identifierSchema }).strict();
 export const enqueueOperationSchema = z.discriminatedUnion('type', [
-  z.object({ id: z.uuid(), type: z.literal('message'), payload: messagePayload }).strict(),
+  z.object({ id: z.uuid(), type: z.literal('message'), payload: submittedMessage }).strict(),
   z.object({ id: z.uuid(), type: z.literal('stop'), payload: stopPayload }).strict(),
 ]);
 const operationFields = {

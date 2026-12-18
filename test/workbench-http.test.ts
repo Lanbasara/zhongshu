@@ -154,6 +154,108 @@ async function fixture(t: TestContext, limits: Parameters<typeof createWorkbench
   };
 }
 
+test('manual compaction is a private, idempotent action on an idle conversation, never a prompt', async t => {
+  const f = await fixture(t);
+  const id = f.seed();
+  const path = '/conversations/' + id + '/compact';
+  const input = { method: 'POST', body: { id: randomUUID() } };
+  const calls: string[] = [];
+  f.adapter.compact = async binding => { calls.push(binding.id); return 'completed'; };
+  const receipt = path + '/' + input.body.id;
+  assert.equal((await f.request(receipt)).status, 404);
+  assert.equal((await f.request(path, { ...input, authenticated: false })).status, 401);
+  assert.equal((await f.request(path, { ...input, headers: { 'x-csrf-token': 'invalid' } })).status, 403);
+  assert.equal((await f.request(path, { ...input, body: { ...input.body, line: '/other' } })).status, 400);
+  assert.deepEqual(calls, []);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const reply = await f.request(path, input);
+    assert.equal(reply.status, 200);
+    assert.deepEqual(reply.body, { result: 'completed' });
+  }
+  assert.equal((await f.request('/conversations/' + f.seed() + '/compact', input)).status, 409);
+  assert.equal((await f.request(receipt, { authenticated: false })).status, 401);
+  assert.equal((await f.request('/conversations/' + f.seed() + '/compact/' + input.body.id)).status, 409);
+  assert.deepEqual((await f.request(receipt)).body, { result: 'completed' });
+  assert.deepEqual(calls, ['private-native-binding']);
+  assert.deepEqual(f.submissions, []);
+  assert.deepEqual((await f.request('/conversations/' + id)).body.operations, []);
+});
+
+test('manual compaction cannot leak through prompt or queue writes', async t => {
+  const f = await fixture(t);
+  const id = f.seed();
+  const entryId = randomUUID();
+  const content = { text: '  /compact private focus' };
+  const post = (path: string, body: unknown) => f.request('/conversations/' + id + path, { method: 'POST', body });
+  assert.equal((await post('/operations', { id: randomUUID(), type: 'message', payload: content })).status, 400);
+  assert.equal((await post('/queue', { action: 'add', entryId, content })).status, 400);
+  f.store.changeQueue(id, { action: 'add', entryId, content: { text: 'original' } });
+  const version = f.store.readQueue(id).entries[0]!.version;
+  assert.equal((await post('/queue', { action: 'edit', entryId, version, content })).status, 400);
+  assert.equal(f.store.readQueue(id).entries[0]?.content.text, 'original');
+  assert.deepEqual(f.submissions, []);
+});
+
+test('a standalone compaction is not an unread automation result even when history is unavailable', async t => {
+  const f = await fixture(t, {}, false, 'codex');
+  const id = f.seed();
+  const runId = 'manual';
+  f.adapter.state = async (_binding, target, purpose) => ({ ...nativeState, runId,
+    ...(target && purpose !== 'delivery' ? { terminalRunId: target, terminalStatus: 'completed' as const } : {}) });
+  f.adapter.history = async () => { throw new Error('history unavailable'); };
+  await f.workbench.reading(id, 'http-test-reader');
+  await eventually(() => f.store.getConversation(id)?.state.runId === runId);
+  assert.equal(f.store.getConversation(id)?.state.latest, undefined);
+});
+
+test('manual compaction excludes competing sends, enqueue and repeated actions even with a lost response', async t => {
+  const f = await fixture(t);
+  const path = '/conversations/' + f.seed();
+  const post = (action: string, body: unknown) => f.request(path + '/' + action, { method: 'POST', body });
+  const command = { id: randomUUID() };
+  let release!: () => void;
+  const released = new Promise<void>(resolve => { release = resolve; });
+  let calls = 0;
+  Object.assign(f.adapter, { earlyInput: 'soon', submitQueued: f.adapter.submit });
+  f.adapter.compact = async () => { calls++; await released; throw Error('lost receipt'); };
+  const running = post('compact', command);
+  try {
+    await eventually(() => calls === 1);
+    assert.equal((await post('compact', { id: randomUUID() })).status, 409);
+    assert.equal((await post('operations', { id: randomUUID(), type: 'message', payload: { text: 'later' } })).status, 409);
+    assert.equal((await post('queue', { action: 'add', entryId: randomUUID(), content: { text: 'later' } })).status, 409);
+  } finally { release(); }
+  assert.equal((await running).body.result, 'unknown');
+  assert.equal((await post('compact', command)).body.result, 'unknown');
+  assert.equal(calls, 1);
+  assert.deepEqual(f.submissions, []);
+  assert.equal((await post('operations', { id: randomUUID(), type: 'message', payload: { text: 'resume' } })).status, 202);
+});
+
+test('manual compaction requires a fresh idle state, no waiting requests and an empty queue', async t => {
+  const f = await fixture(t);
+  const id = f.seed();
+  let calls = 0;
+  f.adapter.compact = async () => { calls++; return 'started'; };
+  const compact = () => f.request('/conversations/' + id + '/compact', { method: 'POST', body: { id: randomUUID() } });
+  for (const status of ['running', 'waiting', 'failed', 'interrupted', 'unknown'] as const) {
+    f.setState({ ...nativeState, status, runId: 'ineligible' });
+    assert.equal((await compact()).status, 409, status);
+  }
+  f.setState({ ...nativeState, pendingInputs: 1 });
+  assert.equal((await compact()).status, 409);
+  f.setState({ ...nativeState, plan: { active: true, pending: true } });
+  assert.equal((await compact()).status, 409);
+  f.setState(nativeState);
+  f.adapter.requests = async () => [{ id: 'unanswered', kind: 'question', createdAt: 1,
+    questions: [{ id: 'format', text: 'Which format?', multiple: false, custom: true, options: [{ label: 'HTML' }] }] }];
+  assert.equal((await compact()).status, 409);
+  f.adapter.requests = async () => [];
+  f.store.changeQueue(id, { action: 'add', entryId: randomUUID(), content: { text: 'on hold' } });
+  assert.equal((await compact()).status, 409);
+  assert.equal(calls, 0);
+});
+
 test('a fork is a private, idempotent conversation with history but no new delivery or unread result', async t => {
   const f = await fixture(t, {}, false, 'codex');
   const source = f.seed(), id = randomUUID(), runId = 'turn3';
