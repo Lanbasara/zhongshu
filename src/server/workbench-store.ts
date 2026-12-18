@@ -355,6 +355,8 @@ export function createWorkbenchStore(db: DatabaseSync, options: { now?: () => nu
     clearQueuePins(entryId);
     for (const image of content.images ?? []) resources.pin(id, image.id, 'queue:' + entryId);
   };
+  const forkBlocked = (conversation: Conversation) => conversation.fork &&
+    (conversation.forkPending || conversation.readiness !== 'ready' || !conversation.state.configurationVerified);
   const checkQueueConversation = (id: string) => {
     const conversation = requireConversation(id);
     assertWorkspaceActive(conversation.workspaceId);
@@ -647,8 +649,10 @@ export function createWorkbenchStore(db: DatabaseSync, options: { now?: () => nu
       return mutate(changed => {
         const conversation = requireConversation(id);
         if (change.readiness === 'ready' && !conversation.binding) throw new StoreError('native_binding_required', 409);
-        const readiness = conversation.forkPending && change.readiness === 'ready' ? conversation.readiness : change.readiness ?? conversation.readiness;
         const state = change.state ?? conversation.state;
+        const requested = change.readiness ?? conversation.readiness;
+        const readiness = requested === 'ready' && conversation.fork && (conversation.forkPending || !state.configurationVerified)
+          ? conversation.readiness === 'preparing' ? 'preparing' : 'blocked' : requested;
         const error = change.error === undefined || (conversation.forkPending && change.error === null) ? conversation.error : change.error;
         if (readiness === conversation.readiness && JSON.stringify(state) === JSON.stringify(conversation.state) && error === conversation.error) return conversation;
         db.prepare('UPDATE workbench_conversations SET readiness=?,state_json=?,error=? WHERE id=?').run(readiness, JSON.stringify(state), error, id);
@@ -687,6 +691,7 @@ export function createWorkbenchStore(db: DatabaseSync, options: { now?: () => nu
         }
         const conversation = requireConversation(input.conversationId);
         assertWorkspaceActive(conversation.workspaceId);
+        if (input.type === 'message' && forkBlocked(conversation)) throw new StoreError('conversation_not_ready', 409);
         if (conversation.archived) throw new StoreError('conversation_archived', 409);
         if (conversation.abandonedFirstOperationId === input.id) throw new StoreError('first_send_abandoned', 409);
         const count = Number(db.prepare('SELECT COUNT(*) AS count FROM workbench_operations WHERE conversation_id=?').get(input.conversationId)!.count);
@@ -749,6 +754,8 @@ export function createWorkbenchStore(db: DatabaseSync, options: { now?: () => nu
     claimOperation(id) {
       parse(uuid, id);
       return mutate(changed => {
+        const queued = operationRow(id);
+        if (queued?.type === 'message' && forkBlocked(requireConversation(String(queued.conversation_id)))) return null;
         const row = db.prepare("UPDATE workbench_operations SET status='dispatching',updated_at=? WHERE id=? AND status='queued' RETURNING *").get(now(), id);
         if (row) changed(String(row.conversation_id), undefined, 'state');
         return row ? operationFromRow(row) : null;
@@ -850,6 +857,7 @@ export function createWorkbenchStore(db: DatabaseSync, options: { now?: () => nu
       if (command.action === 'send') throw new StoreError('invalid_workbench_input', 400);
       return mutate(changed => {
         const conversation = checkQueueConversation(id);
+        if (command.action !== 'remove' && forkBlocked(conversation)) throw new StoreError('conversation_not_ready', 409);
         if (command.action === 'add') {
           if (existingAdmission(id, command.entryId, command.content)) return;
           const count = db.prepare('SELECT COUNT(*) AS total, COUNT(content_json) AS active FROM workbench_queue_entries WHERE conversation_id=?').get(id)!;
@@ -886,7 +894,7 @@ export function createWorkbenchStore(db: DatabaseSync, options: { now?: () => nu
       parse(uuid, id); parse(uuid, entryId); parse(uuid, operationId);
       const delivery = parse(queueDeliverySchema, rawDelivery);
       return mutate(changed => {
-        checkQueueConversation(id);
+        if (forkBlocked(checkQueueConversation(id))) throw new StoreError('conversation_not_ready', 409);
         if (operationRow(operationId)) throw new StoreError('operation_id_conflict', 409);
         if (unsettledOperation(id) || queueRow(id)?.pause === 'restored')
           throw new StoreError('operation_needs_reconciliation', 409);

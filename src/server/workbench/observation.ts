@@ -133,8 +133,11 @@ export class Observation {
     for (const id of pending) {
       if (this.runtimes.has(id) || this.gate.isDeleting(id) || this.gate.preparing(id)) { this.recoveryCursor = id; continue; }
       const conversation = this.bindings.conversation(id);
-      if ((conversation.forkPending || (!conversation.binding && !conversation.nativePreparationId)) && conversation.readiness === 'preparing') {
-        this.store.setConversationState(id, { readiness: 'blocked', error: 'native_creation_result_unknown' });
+      if (conversation.forkPending || (!conversation.binding && !conversation.nativePreparationId && conversation.readiness === 'preparing')) {
+        // Only explicit verification may finish a bound fork. Never recreate an unbound one.
+        if (conversation.readiness !== 'blocked') this.store.setConversationState(id, {
+          readiness: 'blocked', error: conversation.binding ? 'fork_unconfirmed' : 'native_creation_result_unknown',
+        });
         this.recoveryCursor = id; continue;
       }
       if (!this.bindings.configured(conversation)) {
@@ -429,6 +432,7 @@ export class Observation {
             if (this.tasks.closed || this.runtimes.get(id) !== runtime) return;
             if (verified?.terminalRunId === later && verified.terminalStatus) state.value.latest = { runId: later, status: verified.terminalStatus };
           }
+          if (runtime.stateGeneration !== stateGeneration) { runtime.dirty = true; continue; }
           this.bindings.adapter(this.bindings.conversation(id));
           // Text can arrive faster than native reads. It invalidates history, not a
           // verified state read; newer state/invalidate events still fence both.

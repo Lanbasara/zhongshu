@@ -199,6 +199,69 @@ test('a fork is a private, idempotent conversation with history but no new deliv
   assert.deepEqual(f.submissions, []);
 });
 
+test('a bound fork survives a restart, rejects changed inputs and cannot dispatch until verified', async t => {
+  const f = await fixture(t);
+  const source = f.seed(), id = randomUUID(), runId = 'turn-1';
+  const route = '/conversations/' + source + '/fork';
+  const child = '/conversations/' + id;
+  const input = { id, runId, selection: configuration, plan: true };
+  const post = { method: 'POST', body: input };
+  const verify = { method: 'POST', body: {} };
+  let forks = 0, finishes = 0;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  f.adapter.state = async () => ({ ...nativeState, runId, terminalRunId: runId, terminalStatus: 'completed' });
+  f.adapter.fork = async (parent, _run, _title, bind) => {
+    forks++;
+    bind({ ...parent, id: 'bound-child' });
+    await gate;
+    throw new Error('lost setup response');
+  };
+  f.adapter.finishFork = async binding => {
+    assert.equal(binding.id, 'bound-child');
+    if (++finishes === 1) throw new HarnessError('fork_configuration_mismatch');
+  };
+  const first = f.request(route, post);
+  try {
+    await eventually(() => !!f.store.getConversation(id)?.binding);
+    assert.equal((await f.request(route, post)).body.error, 'fork_unconfirmed');
+    assert.equal(forks, 1);
+  } finally { release(); }
+  assert.equal((await first).body.error, 'fork_unconfirmed');
+  assert.equal((await f.request(child+'/verify-fork', { ...verify, authenticated: false })).status, 401);
+  assert.equal((await f.request(child+'/verify-fork', { ...verify, headers: { 'x-csrf-token': '' } })).status, 403);
+  for (const change of [{ plan: false }, { selection: { ...configuration, permissionId: 'other' } }, { selection: undefined }]) {
+    assert.equal((await f.request(route, { ...post, body: { ...input, ...change } })).body.error, 'conversation_id_conflict');
+  }
+  assert.equal((await f.request('/conversations/'+randomUUID()+'/fork', post)).body.error, 'conversation_id_conflict');
+  assert.equal(finishes, 0);
+  assert.equal((await f.request(child+'/verify-fork', verify)).body.error, 'fork_configuration_mismatch');
+  // Even a passive read of valid settings does not finish the native setup.
+  await f.workbench.reading(id, 'fork-reader');
+  assert.equal(f.store.getConversation(id)?.readiness, 'blocked');
+  assert.equal((await f.request(child+'/operations', { method: 'POST',
+    body: { type: 'message', id: randomUUID(), payload: { text: 'must not send' } } })).status, 409);
+  assert.throws(() => f.store.changeQueue(id, { action: 'add', entryId: randomUUID(), content: { text: 'must not queue' } }),
+    { code: 'conversation_not_ready' });
+  assert.deepEqual(f.submissions, []);
+  await f.workbench.close();
+  const store = createWorkbenchStore(f.db);
+  const restarted = new Workbench(store, [{ id: 'fixture', label: 'Synthetic workspace', directory: '/operator-only/synthetic-workspace' }],
+    new Map([['dsh', f.adapter]]));
+  try {
+    await restarted.start();
+    assert.equal(store.getConversation(id)?.forkPending, true);
+    const recovered = await restarted.fork(source, runId, id, input);
+    assert.equal(recovered.readiness, 'ready');
+    assert.equal(recovered.binding?.id, 'bound-child');
+    assert.equal((await restarted.verifyFork(id)).id, id);
+    assert.equal(finishes, 2);
+    assert.equal(forks, 1);
+    assert.deepEqual(store.directForks(source).conversations.map(row => row.id), [id]);
+    assert.deepEqual(f.submissions, []);
+  } finally { await restarted.close(); }
+});
+
 test('fork waits for proof of a completed turn and protects the source during native creation', async t => {
   const f = await fixture(t, {}, false, 'codex');
   const source = f.seed(), runId = 'turn1';

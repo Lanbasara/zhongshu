@@ -74,7 +74,8 @@ export class Gate {
   assertDispatchable(conversation: Conversation): void {
     this.assertNotDeleting(conversation.id);
     this.bindings.assertWorkspaceAvailable(conversation.workspaceId);
-    if (!conversation.binding || conversation.readiness !== 'ready') throw new StoreError('conversation_not_ready', 409);
+    if (!conversation.binding || conversation.readiness !== 'ready' || conversation.forkPending ||
+      (conversation.fork && !conversation.state.configurationVerified)) throw new StoreError('conversation_not_ready', 409);
     if (conversation.archived) throw new StoreError('conversation_archived', 409);
     if (this.removingWorkspaces.has(conversation.workspaceId)) throw new StoreError('workspace_remove_busy', 409);
     if (this.executionBlocked(conversation.cwd)) throw new StoreError('workspace_execution_blocked', 409);

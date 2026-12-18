@@ -133,7 +133,7 @@ export class Creation {
       this.tasks.assertOpen(); this.gate.assertNotDeleting(id);
       const child = this.bindings.conversation(id);
       if (!child.fork || !child.binding || this.gate.preparing(id)) throw new StoreError('fork_unconfirmed', 409);
-      if (!child.forkPending && child.readiness === 'ready') return child;
+      if (!child.forkPending && child.readiness === 'ready' && child.state.configurationVerified) return child;
       if (child.archived || this.gate.removing(child.workspaceId) || this.gate.executionBlocked(child.cwd))
         throw new StoreError('fork_source_unavailable', 409);
       const adapter = this.bindings.adapter(child);
@@ -141,6 +141,7 @@ export class Creation {
       try {
         if (child.forkPending) {
           await adapter.finishFork?.(child.binding);
+          this.observation.bumpState(id);
           this.store.confirmFork(id);
         }
         await this.observation.observe(id);
@@ -203,6 +204,8 @@ export class Creation {
           this.store.saveBinding(id, value);
         }, {configuration, plan:inheritPlan, status:state.terminalStatus});
         if (this.bindings.conversation(id).binding?.id !== binding.id) throw new HarnessError('fork_identity_mismatch');
+        // Reads started before setup completed cannot attest to the final configuration.
+        this.observation.bumpState(id);
         this.store.confirmFork(id);
         await this.observation.observe(id);
         await this.observation.sync(id);
