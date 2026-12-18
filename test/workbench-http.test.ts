@@ -161,6 +161,8 @@ test('manual compaction is a private, idempotent action on an idle conversation,
   const input = { method: 'POST', body: { id: randomUUID() } };
   const calls: string[] = [];
   f.adapter.compact = async binding => { calls.push(binding.id); return 'completed'; };
+  const receipt = path + '/' + input.body.id;
+  assert.equal((await f.request(receipt)).status, 404);
   assert.equal((await f.request(path, { ...input, authenticated: false })).status, 401);
   assert.equal((await f.request(path, { ...input, headers: { 'x-csrf-token': 'invalid' } })).status, 403);
   assert.equal((await f.request(path, { ...input, body: { ...input.body, line: '/other' } })).status, 400);
@@ -171,19 +173,36 @@ test('manual compaction is a private, idempotent action on an idle conversation,
     assert.deepEqual(reply.body, { result: 'completed' });
   }
   assert.equal((await f.request('/conversations/' + f.seed() + '/compact', input)).status, 409);
+  assert.equal((await f.request(receipt, { authenticated: false })).status, 401);
+  assert.equal((await f.request('/conversations/' + f.seed() + '/compact/' + input.body.id)).status, 409);
+  assert.deepEqual((await f.request(receipt)).body, { result: 'completed' });
   assert.deepEqual(calls, ['private-native-binding']);
   assert.deepEqual(f.submissions, []);
   assert.deepEqual((await f.request('/conversations/' + id)).body.operations, []);
 });
 
-test('a standalone compaction is not an unread automation result', async t => {
+test('manual compaction cannot leak through prompt or queue writes', async t => {
+  const f = await fixture(t);
+  const id = f.seed();
+  const entryId = randomUUID();
+  const content = { text: '  /compact private focus' };
+  const post = (path: string, body: unknown) => f.request('/conversations/' + id + path, { method: 'POST', body });
+  assert.equal((await post('/operations', { id: randomUUID(), type: 'message', payload: content })).status, 400);
+  assert.equal((await post('/queue', { action: 'add', entryId, content })).status, 400);
+  f.store.changeQueue(id, { action: 'add', entryId, content: { text: 'original' } });
+  const version = f.store.readQueue(id).entries[0]!.version;
+  assert.equal((await post('/queue', { action: 'edit', entryId, version, content })).status, 400);
+  assert.equal(f.store.readQueue(id).entries[0]?.content.text, 'original');
+  assert.deepEqual(f.submissions, []);
+});
+
+test('a standalone compaction is not an unread automation result even when history is unavailable', async t => {
   const f = await fixture(t, {}, false, 'codex');
   const id = f.seed();
   const runId = 'manual';
-  f.adapter.state = async (_binding, target) => ({ ...nativeState, runId,
-    ...(target ? { terminalRunId: target, terminalStatus: 'completed' as const } : {}) });
-  f.adapter.history = async () => ({ items: [{ id: 'compact', kind: 'notice', text: 'native', status: 'completed', runId }],
-    olderCursor: null, standaloneCompactionRunId: runId });
+  f.adapter.state = async (_binding, target, purpose) => ({ ...nativeState, runId,
+    ...(target && purpose !== 'delivery' ? { terminalRunId: target, terminalStatus: 'completed' as const } : {}) });
+  f.adapter.history = async () => { throw new Error('history unavailable'); };
   await f.workbench.reading(id, 'http-test-reader');
   await eventually(() => f.store.getConversation(id)?.state.runId === runId);
   assert.equal(f.store.getConversation(id)?.state.latest, undefined);

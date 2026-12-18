@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isCompactCommand, RequestError, sendRefused } from '../src/web/workbench-client.ts';
+import { RequestError, sendRefused } from '../src/web/workbench-client.ts';
+import { isCompactCommand } from '../src/shared/content.ts';
 
 test('only a standalone leading /compact word invokes compaction, including pasted commands with trailing text', () => {
   for (const text of ['/compact', '  /compact  不要发送', '/compact\nsecond line']) assert.equal(isCompactCommand(text), true);

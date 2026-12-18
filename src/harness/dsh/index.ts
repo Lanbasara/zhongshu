@@ -2,7 +2,7 @@ import { isAbsolute, normalize } from 'node:path';
 import { z } from 'zod';
 import type { CompactResult, QueueDelivery, RequestAnswer, TeamView } from '../../shared/workbench.ts';
 import { subagentIdSchema, subagentLimit } from '../../shared/workbench.ts';
-import { HarnessError } from '../types.ts';
+import { canCompact, HarnessError } from '../types.ts';
 import type { Binding, Catalog, Configuration, HarnessAdapter, HarnessInput, HistoryPage, LoginCompletion, LoginStart, NativeAccount, NativeChange, NativeItem, NativeRequest, NativeState, NativeSubagent, Receipt, SubagentHistory, SubagentSnapshot } from '../types.ts';
 import { Connection, NativeRejection, readLaunchFile, type Interaction } from './connection.ts';
 import { dshAutomations } from './automations.ts';
@@ -115,8 +115,7 @@ export function createDshAdapter(options: { launchFile: string }): HarnessAdapte
   async function compact(input: Binding): Promise<CompactResult> {
     const binding = checkBinding(input);
     const current = await state(binding);
-    if (!current.configurationVerified || current.status !== 'idle' || current.pendingInputs || current.plan?.pending || (await requests(binding)).length)
-      return 'rejected';
+    if (!canCompact(current) || (await requests(binding)).length) return 'rejected';
     try {
       // Unlike Codex this call waits for the summarizer. A successful no-op has no summary event.
       const reply = await connection.call('commands/execute', { agentId: binding.id, line: '/compact', submittedAttachments: [] }, 120_000);
@@ -229,7 +228,7 @@ export function createDshAdapter(options: { launchFile: string }): HarnessAdapte
     return { bytes, pages, records: current.records };
   }
 
-  async function state(binding: Binding, targetRunId?: string, purpose?: 'fork'): Promise<NativeState> {
+  async function state(binding: Binding, targetRunId?: string, purpose?: 'fork' | 'delivery'): Promise<NativeState> {
     try {
       // Proving a cut must not wake the source to process queued work or recover a turn.
       const activate = purpose !== 'fork';

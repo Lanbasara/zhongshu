@@ -3,6 +3,13 @@ import { normalizeDraftPreference } from '../src/web/conversation-configuration-
 import assert from 'node:assert/strict';
 import { initialConversationTitle, readPreference, rememberConversation } from '../src/web/conversation-preferences.ts';
 import { emptyNewDraft, listNewDrafts, readNewDraft, saveNewDraft, removeNewDraft, clearNewDrafts } from '../src/web/new-conversation-state.ts';
+import { readDraft, saveDraft } from '../src/web/workbench-client.ts';
+
+test('an uncertain manual compaction keeps its original receipt identity across reloads', () => withStorage(() => {
+  const draft = { text: '/compact local only', compactId: '124a0139-665b-45f4-80c9-8595237f0442' };
+  assert.equal(saveDraft('conversation', draft), true);
+  assert.deepEqual(readDraft('conversation'), draft);
+}));
 
 // Enumerable keys match browser Storage, including the logout cleanup path.
 function storage() {

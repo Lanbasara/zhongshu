@@ -86,16 +86,15 @@ test('Codex requests native compaction only on the idle bound thread, without se
 test('Codex distinguishes a standalone compaction turn from automatic compaction inside a message turn', async t => {
   let standalone = true;
   const p = await peer(t, request => {
-    if (request.method === 'thread/items/list') return { data: [
-      { turnId: standalone ? 'manual' : 'run-1', item: { id: 'summary', type: 'contextCompaction' }, completedAtMs: 1 },
-      userItem('previous'),
-    ], nextCursor: null };
+    if (request.method === 'thread/items/list') return NO_RESPONSE;
+    if (request.method === 'thread/turns/list') return { data: [{ id: 'later', status: 'completed',
+      items: !standalone && request.params.itemsView === 'summary' ? [userItem('scheduled').item] : [] }], nextCursor: null };
   });
-  assert.equal((await p.adapter.history(saved)).standaloneCompactionRunId, 'manual');
+  assert.equal((await p.adapter.state(saved, 'later', 'delivery')).terminalRunId, undefined);
+  assert.equal((await p.adapter.state(saved, 'later')).terminalRunId, 'later');
   standalone = false;
-  const automatic = await p.adapter.history(saved);
-  assert.equal(automatic.standaloneCompactionRunId, undefined);
-  assert.equal(automatic.items.at(-1)?.text, '上下文已压缩');
+  assert.equal((await p.adapter.state(saved, 'later', 'delivery')).terminalRunId, 'later');
+  assert.ok(!p.calls.some(call => call.method === 'thread/items/list'));
 });
 
 test('Codex discovers the previous closed turn and selected earlier turns without activating the source', async t => {

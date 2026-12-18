@@ -2,13 +2,13 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { z } from 'zod';
 import { Folder, ImagePlus, X, FileText } from 'lucide-react';
 import { configurationSchema, conversationSchema, conversationResponseSchema, snapshotSchema, operationResponseSchema, type WorkbenchConfiguration, type Conversation } from '../shared/workbench.ts';
-import { skillCatalogSchema, skillLabelText, skillLimit, type SkillReference } from '../shared/content.ts';
+import { isCompactCommand, skillCatalogSchema, skillLabelText, skillLimit, type SkillReference } from '../shared/content.ts';
 import { ComposerView } from './patterns/composer.tsx';
 import { SkillEditor } from './patterns/composer-extras.tsx';
 import { DraftConfiguration } from './patterns/draft-configuration.tsx';
 import { Button } from './ui/controls.tsx';
 import { FilePicker } from './conversation-content.tsx';
-import { isCompactCommand, request, RequestError, readDraft, saveDraft, sendRefused } from './workbench-client.ts';
+import { request, RequestError, readDraft, saveDraft, sendRefused } from './workbench-client.ts';
 import { handOverUploads, uploadDrafts, putUpload, removeUpload, trackImageWrite, type UploadDraft } from './upload-drafts.ts';
 import { attachmentBytes, compressionLabel, imageUploadProblem, sendImage, stageImages, uploadImage } from './image-uploads.ts';
 import { readNewDraft, saveNewDraft, removeNewDraft, type NewDraft } from './new-conversation-state.ts';

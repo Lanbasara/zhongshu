@@ -119,7 +119,8 @@
 1. 按[共同入口的 Native 分支](README.md#native真实接入分支)分别建立真实 Codex 和 DSH 对话。发送两段各约 13 KiB 的不同 ASCII 合成材料，每条少于 16,000 字符，要求简短回复。等到空闲，按 U13 记下绑定、用量和用户消息数。
 2. 在空输入框键入 `/`，看到“命令”下的 `/compact`，有技能时另列“可用技能”。输入 `/压缩` 后用 Tab 或点选补全。此时还未执行。追加一段唯一的测试尾文，点“压缩上下文”或按提交快捷键。也可直接键入 `/compact`。检查私有工作台 `POST /conversations/:id/compact` 只带操作 `id`，不发普通消息或排队请求。相同 ID 重放不再压缩。正文中间提及该命令仍是普通消息。
 3. 分清已发起、完成、无可压缩内容和结果未知。Codex 的 `thread/compact/start` 回执仅表示受理，在绑定线程的原生记录查完成的 `contextCompaction` 或 `context_compacted`。DSH 由 `commands/execute` 执行固定的 `/compact`，在同会话事件中查 `compaction/start`、`compaction/summary`、`compaction/end`。材料不足时可增加一轮后重新验证。按原生用户输入计数，Codex 看 `UserMessage`，DSH 看 `user/message` 中 `source.kind` 为 `user` 且带 `rpcId` 的事件，排除原生压缩记录。确认数量不变，用户输入没有命令和测试尾文，按 U13 对照用量。刷新后历史仍在，继续发一条消息，核对新回复和同一原生绑定。
-4. 在执行中、有排队消息或等待回答、审批时尝试，确认入口不可执行，直接输入命令也不会排队。以独立操作 ID 直接请求同一路由，服务端应拒绝且没有新增压缩。新对话草稿不能把命令作为首条消息发送。回执丢失不自动重试。定向回归见 `test/workbench-http.test.ts`、`test/send-refused.test.ts` 和两端适配器测试。
+4. 在执行中、有排队消息或等待回答、审批时尝试，确认入口不可执行，直接输入命令也不会排队。以独立操作 ID 直接请求同一路由，服务端应拒绝且没有新增压缩。把已排队消息编辑为命令，不能保存。新对话草稿不能把命令作为首条消息发送。
+5. 让浏览器丢弃一次已受理的压缩回执，核对输入仍在。刷新或再次提交只会用原编号请求 `GET /conversations/:id/compact/:operationId`，不会再派发。结果未确认时可以清除命令继续对话。定向回归见 `test/workbench-http.test.ts`、`test/send-refused.test.ts` 和两端适配器测试。
 
 ## Gotchas
 

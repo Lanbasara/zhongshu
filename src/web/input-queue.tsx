@@ -3,7 +3,7 @@ import { ArrowUp, CirclePause, ListOrdered, LoaderCircle, MessageSquareText, Pap
 import { skillRequiresNextTurn, type QueueCommand, type QueueView } from '../shared/workbench.ts';
 import { Button, IconButton } from './ui/controls.tsx';
 import { SkillEditor } from './patterns/composer-extras.tsx';
-import type { SkillReference } from '../shared/content.ts';
+import { isCompactCommand, type SkillReference } from '../shared/content.ts';
 import './input-queue.css';
 
 const labels = {
@@ -28,6 +28,7 @@ export function InputQueue({ queue, target, busy, canResume, onCommand }: {
   const earlyLabel = mode === 'current' ? '追加到本轮' : '尽快发送';
   const pending = queue.entries.some(entry => ['dispatching', 'accepted', 'unknown'].includes(entry.status));
   const multiple = queue.entries.length > 1;
+  const command = edit && isCompactCommand(edit.text);
   return <section className="input-queue" aria-label="消息队列">
     {queue.pause ? <div className="input-queue-bar">
       <span role="status"><CirclePause size={14} aria-hidden="true"/>{pauses[queue.pause]}</span>
@@ -49,9 +50,10 @@ export function InputQueue({ queue, target, busy, canResume, onCommand }: {
         {edit?.id === entry.entryId && mutable ? <div className="input-queue-edit">
           <SkillEditor editor={{ 'aria-label': '编辑排队消息', rows: 2, maxLength: 16_000, value: edit.text, autoFocus: true }}
             spans={edit.skills} onEdit={(text, skills) => setEdit({ ...edit, text, skills: skills.length ? skills : undefined })}/>
+          {command && <small role="alert">压缩命令不能排队，请在对话空闲后使用。</small>}
           <div className="input-queue-actions">
             <Button variant="quiet" onClick={() => setEdit(undefined)}>取消编辑</Button>
-            <Button variant="secondary" disabled={busy || (!edit.text.trim() && !materials)}
+            <Button variant="secondary" disabled={busy || command || (!edit.text.trim() && !materials)}
               onClick={() => void onCommand({ action: 'edit', entryId: edit.id, version: edit.version, content: { ...entry.content, text: edit.text, skills: edit.skills } }).then(saved => { if (saved) setEdit(undefined); })}>保存编辑</Button>
           </div>
         </div> : <>

@@ -2,7 +2,7 @@ import { useMemo, useRef, useState } from 'react';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { FileText, ImagePlus, LoaderCircle, Quote, RotateCcw, X } from 'lucide-react';
 import type { QueueCommand, QueueView } from '../../src/shared/workbench.ts';
-import { skillLabelText, skillLimit, type SkillReference } from '../../src/shared/content.ts';
+import { isCompactCommand, skillLabelText, skillLimit, type SkillReference } from '../../src/shared/content.ts';
 import { ComposerView } from '../../src/web/patterns/composer.tsx';
 import { ComposerUsage, SkillEditor } from '../../src/web/patterns/composer-extras.tsx';
 import { InputQueue } from '../../src/web/input-queue.tsx';
@@ -89,6 +89,9 @@ function ComposerDemo(args: Args) {
   const running = state === 'running' || state === 'queueing';
   const pending = state === 'pending';
   const hasMaterials = materials !== 'none';
+  const compact = isCompactCommand(text);
+  const blocked = running || queue?.entries.length ? '请等对话空闲且队列清空后再压缩。'
+    : hasMaterials || spans.length ? '请先移除图片、技能和引用，再压缩上下文。' : undefined;
   async function command(action: QueueCommand) {
     say(`队列操作：${action.action}`);
     setQueue(current => {
@@ -101,6 +104,7 @@ function ComposerDemo(args: Args) {
     return true;
   }
   function send() {
+    if (compact) { say('已发起上下文压缩'); setText(''); return; }
     say(`${state === 'queueing' ? '加入队列' : '发送'}：${text.trim() || '（仅材料）'}`);
     const entryId = `30000000-0000-4000-8000-${String(++added.current).padStart(12, '0')}`;
     if (state === 'queueing') setQueue(current => ({ entries: [...(current?.entries ?? []), { entryId, version: 0, status: 'waiting', content: { text } }], mode: current?.mode ?? 'soon', pause: null, version: (current?.version ?? 0) + 1 }));
@@ -109,20 +113,21 @@ function ComposerDemo(args: Args) {
   }
   return <div style={{ display: 'flex', flexDirection: 'column', height: '100dvh' }}>
     <div className="message-scroll"><div className="message-column">
-      <p className="catalog-muted" style={{ lineHeight: 1.7 }}>输入 <kbd>/</kbd> 打开技能列表（↑↓ 切换，Tab 插入）；⌘/Ctrl + ↵ 发送；可以把图片拖进输入框。下方的用量可点开查看明细。这里的发送、停止、上传都只改变本页状态。</p>
+      <p className="catalog-muted" style={{ lineHeight: 1.7 }}>输入 <kbd>/</kbd> 打开命令和技能列表。用 ↑↓ 切换，Tab 插入，⌘/Ctrl + ↵ 提交。可以把图片拖进输入框，点用量查看明细。此处操作只改变本页状态。</p>
       {readout}
     </div></div>
     <div className="composer-region">
       {pending && <div className="state-notice">上次发送尚未确认，原始输入已保留。<button className="text-button" onClick={() => say('核对同一发送')}>核对同一发送</button></div>}
       <ComposerView value={text} onChange={value => { setText(value); setSpans([]); }}
-        renderEditor={editor => <SkillEditor editor={editor} spans={spans} picker={picker} onEdit={(value, next) => { setText(value); setSpans(next); }}/>}
+        renderEditor={editor => <SkillEditor editor={editor} spans={spans} picker={picker} compact={{ blocked }} onEdit={(value, next) => { setText(value); setSpans(next); }}/>}
+        submitLabel={compact ? '压缩上下文' : undefined}
         onSend={send} onStop={() => { setState('idle'); say('停止当前轮'); }}
         onImages={files => { setMaterials('image'); say(`添加 ${files.length} 张图片（未上传）`); }} onFiles={() => { setMaterials('file'); say('引用工作区文件'); }}
         editDisabled={pending} imagesDisabled={pending || state === 'sending' || args.imagesDisabled} filesDisabled={pending || args.filesDisabled}
-        sendDisabled={pending || state === 'sending' || materials === 'uploading' || (!text.trim() && !hasMaterials)}
+        sendDisabled={pending || state === 'sending' || materials === 'uploading' || (compact && !!blocked) || (!text.trim() && !hasMaterials)}
         sending={state === 'sending'} running={running} queueing={state === 'queueing'}
         model={model} reasoningEffort={reasoningEffort || undefined} permission={permission} configurationNote={configurationNote}
-        error={error || undefined} hasMaterials={hasMaterials} materials={<MaterialsView kind={materials} onRemove={item => { setMaterials('none'); say(item); }}/>}
+        error={error || (compact ? blocked : undefined)} hasMaterials={hasMaterials} materials={<MaterialsView kind={materials} onRemove={item => { setMaterials('none'); say(item); }}/>}
         queue={queue && <InputQueue queue={queue} target={running ? 'example-turn' : undefined} busy={false} canResume onCommand={command}/>}
         footerDetails={usage !== 'none' && <ComposerUsage usage={usages[usage]}/>}/>
     </div>
@@ -166,6 +171,7 @@ export const Pending: Story = { name: '发送待核对（锁定）', args: { sta
 export const SendDisabled: Story = { name: '不可发送（空）', args: { text: '' } };
 export const WithMaterials: Story = { name: '带材料', args: { materials: 'all', text: '结合这些材料整理。' } };
 export const UploadFailed: Story = { name: '上传失败', args: { materials: 'upload-failed', error: '图片上传失败，文件已保留；可以重试或移除。' } };
+export const Compact: Story = { name: '命令 · 压缩上下文', args: { text: '/compact' } };
 export const SkillsLoading: Story = { name: '技能 · 正在读取', args: { skills: 'loading', text: '/' } };
 export const SkillsUnavailable: Story = { name: '技能 · 读取失败', args: { skills: 'unavailable', text: '/' } };
 export const SkillsLimit: Story = { name: '技能 · 达到上限', args: { skills: 'limit' } };

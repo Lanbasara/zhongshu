@@ -353,6 +353,13 @@ export function createWorkbenchHttp(workbench: Workbench, input: Partial<z.input
         parse(noQuery, request.body ?? {});
         return json(reply, requestAnswerResponseSchema.parse({ answer: await workbench.reconcileAnswer(id, answer) }));
       });
+      privateApp.get('/conversations/:id/compact/:operationId', async (request, reply) => {
+        parse(noQuery, request.query);
+        const { id, operationId } = parse(z.object({ id: z.uuid(), operationId: z.uuid() }).strict(), request.params);
+        const result = workbench.store.compactionResult(id, operationId);
+        if (!result) throw new StoreError('operation_not_found', 404);
+        return json(reply, compactResponseSchema.parse({ result }));
+      });
       privateApp.post('/conversations/:id/compact', { bodyLimit: 4096 }, async (request, reply) => {
         parse(noQuery, request.query);
         const { id } = parse(uuidParams, request.params);

@@ -1,6 +1,6 @@
 import { basename, isAbsolute, normalize } from 'node:path';
 import { z } from 'zod';
-import { HarnessError } from '../types.ts';
+import { canCompact, HarnessError } from '../types.ts';
 import type { AccountEvent, Binding, Catalog, Configuration, HarnessAdapter, LoginStart, HarnessInput, NativeAccount, HistoryPage, NativeChange, NativeItem, NativeRequest, NativeState, NativeSubagent, Receipt, SubagentHistory, SubagentSnapshot } from '../types.ts';
 import { CodexRpc, RpcError, type ServerRequest } from './rpc.ts';
 import { answerableMethods, parseServerRequest, type Parsed } from './requests.ts';
@@ -40,6 +40,9 @@ const timedTurn = turn.extend({ startedAt: seconds.nullish(), completedAt: secon
 // Unknown outcomes invalidate only their own turn. Keep IDs and paging strict.
 const indexedTurn = turn.extend({ status: turn.shape.status.or(z.literal('unknown')).catch('unknown') });
 const turnIndex = z.object({ data: z.array(indexedTurn).max(100), nextCursor: cursor.nullable() });
+const latestTurn = z.object({ data: z.array(indexedTurn.extend({
+  items: z.array(z.object({ type: nativeId })).optional(),
+})).max(1) });
 const firstLine = (value: string, bytes: number) => { const line = value.trim().split('\n')[0] ?? ''; return Buffer.byteLength(line) <= bytes ? line : line.slice(0, Math.floor(bytes / 3)) + '…'; };
 const queuePage = z.object({ data: z.array(queuedMessage).max(100) });
 const userInput = (operation: z.infer<typeof operationSchema>) => [
@@ -557,16 +560,22 @@ class CodexAdapter implements HarnessAdapter {
     return undefined;
   }
 
-  async state(input: Binding, targetRunId?: string, purpose?: 'fork'): Promise<NativeState> {
+  async state(input: Binding, targetRunId?: string, purpose?: 'fork' | 'delivery'): Promise<NativeState> {
     const binding = parse(bindingSchema, input);
     this.retain(binding.id);
     try {
       const verified = await this.load(binding);
-      const terminalStatus = targetRunId ? await this.terminalRun(binding, targetRunId, purpose) : undefined;
+      let terminalStatus = targetRunId && purpose !== 'delivery' ? await this.terminalRun(binding, targetRunId, purpose) : undefined;
       // Read the current run, queue and status after the target lookup. A later
       // native notification turn must not reuse an idle snapshot from before it.
-      const turns = parse(turnIndex, await this.rpc.request('thread/turns/list', { threadId: binding.id, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' }));
+      const turns = parse(latestTurn, await this.rpc.request('thread/turns/list', { threadId: binding.id, limit: 1,
+        sortDirection: 'desc', itemsView: purpose === 'delivery' ? 'summary' : 'notLoaded' }));
       const latest = turns.data[0];
+      // A standalone /compact has a turn but no delivered message. Verify from the turn summary
+      // even if the separate history page is unavailable. Automatic compaction keeps the message.
+      if (purpose === 'delivery' && latest && latest.id === targetRunId && latest.status !== 'unknown' &&
+        latest.status !== 'inProgress' && latest.items?.some(item => item.type === 'userMessage' || item.type === 'agentMessage'))
+        terminalStatus = latest.status;
       let pendingInputs = 0; let next: string | undefined;
       for (let page = 0; page < 10; page++) {
         const queue = parse(z.object({ data: z.array(z.unknown()).max(100), nextCursor: cursor.nullable() }), await this.rpc.request('thread/queue/list', { threadId: binding.id, limit: 100, ...(next ? { cursor: next } : {}) }));
@@ -623,15 +632,7 @@ class CodexAdapter implements HarnessAdapter {
       if (next && seen.has(next)) throw new HarnessError('codex_history_no_progress');
       if (next) seen.add(next);
     } while (next && entries.length < size && bytes < 8 * 1024 * 1024);
-    const newest = entries[0];
-    // Only classify a whole turn. Automatic compaction can share a turn with a real message.
-    const standalone = !after && newest?.item.type === 'contextCompaction' &&
-      (entries[1] ? entries[1].turnId !== newest.turnId : !next);
-    return {
-      items: entries.reverse().map(entry => mapItem(entry.item, entry.turnId, binding.cwd, entry.completedAtMs === null && entry.item.type !== 'userMessage', typeof entry.completedAtMs === 'number')),
-      olderCursor: next ?? null,
-      ...(standalone ? { standaloneCompactionRunId: newest.turnId } : {}),
-    };
+    return { items: entries.reverse().map(entry => mapItem(entry.item, entry.turnId, binding.cwd, entry.completedAtMs === null && entry.item.type !== 'userMessage', typeof entry.completedAtMs === 'number')), olderCursor: next ?? null };
   }
 
   async readImage(_binding: Binding, path: string): Promise<string> {
@@ -670,8 +671,7 @@ class CodexAdapter implements HarnessAdapter {
     this.retain(binding.id);
     try {
       const current = await this.state(binding);
-      if (!current.configurationVerified || current.status !== 'idle' || current.pendingInputs || (await this.requests(binding)).length)
-        return 'rejected';
+      if (!canCompact(current) || (await this.requests(binding)).length) return 'rejected';
       // The empty acknowledgement only starts a turn. Completion comes from contextCompaction items.
       const result = await this.rpc.request('thread/compact/start', { threadId: binding.id });
       return z.object({}).strict().safeParse(result).success ? 'started' : 'unknown';

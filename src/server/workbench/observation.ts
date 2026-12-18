@@ -1,8 +1,8 @@
 // Layer 3 (ADR 0024): the observation kernel. One in-memory runtime per observed conversation holds native
 // events, the latest native page (ADR 0014) and the live stream (ADR 0019). The kernel knows no capability:
 // it rings participants (participant.ts) after each fact and asks them whether a conversation must stay observed.
-import type { HistoryPage, NativeItem } from '../../harness/types.ts';
-import type { LiveCursor, LiveEvent, WorkbenchItem } from '../../shared/workbench.ts';
+import type { NativeItem } from '../../harness/types.ts';
+import type { ConversationUsage, LiveCursor, LiveEvent, WorkbenchItem } from '../../shared/workbench.ts';
 import { StoreError, type Conversation, type Operation, type WorkbenchStore } from '../workbench-store.ts';
 import type { Bindings } from './bindings.ts';
 import type { Gate } from './gate.ts';
@@ -26,7 +26,7 @@ const RUNTIME_LIMIT = 64;
 
 /** The latest native page and in-flight items live only in memory (ADR 0014). */
 export type Tail = { items: NativeItem[]; olderCursor: string | null; at: number; error?: string };
-export type TailRead = HistoryPage & { startedAt: number };
+export type TailRead = { items: NativeItem[]; olderCursor: string | null; startedAt: number; usage?: ConversationUsage };
 type Runtime = {
   stop?: () => void; watching?: Promise<void>; syncing?: Promise<void>; reading?: Promise<void>;
   timer?: NodeJS.Timeout; retry?: NodeJS.Timeout; flush?: NodeJS.Timeout; release?: NodeJS.Timeout;
@@ -215,7 +215,7 @@ export class Observation {
     const startedAt = Date.now();
     const page = await readPage(conversation, adapter, undefined);
     this.tasks.assertOpen();
-    return { ...page, items: await this.history.present(conversation, page.items), startedAt };
+    return { items: await this.history.present(conversation, page.items), olderCursor: page.olderCursor, startedAt, ...(page.usage ? { usage: page.usage } : {}) };
   }
   private applyTail(id: string, runtime: Runtime, read: TailRead): void {
     if (this.tasks.closed || this.runtimes.get(id) !== runtime || this.gate.isDeleting(id)) return;
@@ -418,11 +418,10 @@ export class Observation {
           // for that exact run and kept apart, so the settled checks of Zhongshu's own messages stay as they were.
           const later = state.value.runId;
           const own = this.ledger.latestAcceptedMessage(id);
-          // Copied turns and standalone compaction do not deliver a new result.
-          const compaction = history.status === 'fulfilled' ? history.value.standaloneCompactionRunId : undefined;
-          if (later && later !== compaction && later !== (current.fork?.childRunId ?? current.fork?.runId) && later !== target && later !== state.value.terminalRunId && TERMINAL.has(state.value.status) &&
+          // A copied turn is history, not a new automation delivery or an unread result.
+          if (later && later !== (current.fork?.childRunId ?? current.fork?.runId) && later !== target && later !== state.value.terminalRunId && TERMINAL.has(state.value.status) &&
             (!own || own.runId === state.value.terminalRunId) && this.ledger.startedElsewhere(id, later)) {
-            const verified = await adapter.state(current.binding!, later).catch(() => undefined);
+            const verified = await adapter.state(current.binding!, later, 'delivery').catch(() => undefined);
             if (this.tasks.closed || this.runtimes.get(id) !== runtime) return;
             if (verified?.terminalRunId === later && verified.terminalStatus) state.value.latest = { runId: later, status: verified.terminalStatus };
           }

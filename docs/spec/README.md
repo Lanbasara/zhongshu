@@ -6,7 +6,7 @@ spec 是与用户讨论后确认的临时约定：它回答“接下来建什么
 
 | 切片 | 用户行为 | 状态 | 退出条件 | 证据 | 更新 |
 | --- | --- | --- | --- | --- | --- |
-| [手动压缩上下文](conversation-compaction.md) | 用 `/compact` 在原对话发起原生压缩 | active | 两端空闲时可手动压缩，原对话可接续，自动压缩照常 | 见 [U16](../features/conversation-usability.md#u16-手动压缩上下文)，两端真实压缩和原对话接续已验证，测试阈值下自动压缩已触发 | 2026-12-18 |
+| 手动压缩上下文 | 用 `/compact` 在原对话发起原生压缩 | done | 两端空闲时可手动压缩，原对话可接续，自动压缩照常 | 本切片 PR，验收方法见 [U16](../features/conversation-usability.md#u16-手动压缩上下文) | 2026-12-18 |
 | [独立新对话草稿与首发恢复](independent-conversation-drafts.md) | 同工作区可独立新建和继续草稿，首发待核对时仍可另开 | active | 独立验证旧草稿恢复、新稿首发、重复派发反例与归档删除 | [PR #74](https://github.com/Lanbasara/zhongshu/pull/74) | 2026-11-13 |
 | [对话状态提示与过程展示](conversation-status-and-process.md) | 过程默认收起、只在读者操作时展开；个别命令失败不被写成整批失败；原生状态无法核实时在正文顶部说清状态 | active | 三项体验问题按约定行为在真实页面验证，用户试用确认 | [PR #67](https://github.com/Lanbasara/zhongshu/pull/67)；真实 DSH 页面、可恢复未知状态实验与独立验证已取得，待用户试用确认 | 2026-11-10 |
 | [原生体验补齐](native-experience.md) | 正确阅读工具过程，使用 DSH 原生默认并在首发选技能 | active | 三项真实路径、恢复反例和独立验收通过，用户确认 | none yet；已授权实施，验收进行中 | 2026-11-06 |
@@ -42,7 +42,6 @@ Ledger 状态只允许 `next / active / blocked / done`；spec front matter 使�
 
 ## 文件
 
-- [conversation-compaction.md](conversation-compaction.md) — 通过 `/compact` 发起原生压缩
 - [conversation-status-and-process.md](conversation-status-and-process.md) — 范围与两项展示取舍已确认，实施进行中
 
 - [native-experience.md](native-experience.md) — 已授权实施；DSH 原生准备边界见 ADR 0011，待完成验收

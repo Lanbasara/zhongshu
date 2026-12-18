@@ -37,12 +37,11 @@ export async function request<T>(path: string, schema: z.ZodType<T>, options: { 
 
 const prefix = 'zhongshu:draft:v1:';
 const draftContent = z.object({ text: z.string().max(16_000), ...inputFields });
-const draftSchema = draftContent.extend({ pending: draftContent.extend({ id: z.uuid(), queued: z.literal(true).optional() }).refine(validSkillSpans).optional() }).refine(validSkillSpans);
+const draftSchema = draftContent.extend({
+  compactId: z.uuid().optional(),
+  pending: draftContent.extend({ id: z.uuid(), queued: z.literal(true).optional() }).refine(validSkillSpans).optional(),
+}).refine(validSkillSpans);
 export type Draft = z.infer<typeof draftSchema>;
-/** Recognise a command only as the first word. Paths, inline mentions and selected skills stay messages. */
-export function isCompactCommand(text: string): boolean {
-  return /^\/compact(?:\s|$)/u.test(text.trimStart());
-}
 export function sameInput(a: InputContent, b: InputContent): boolean {
   return a.text === b.text && JSON.stringify(a.images ?? []) === JSON.stringify(b.images ?? []) &&
     JSON.stringify(a.references ?? []) === JSON.stringify(b.references ?? []) && JSON.stringify(a.skills ?? []) === JSON.stringify(b.skills ?? []);
