@@ -3,7 +3,7 @@
 import type { Receipt } from '../../harness/types.ts';
 import { nativeText } from '../../shared/content.ts';
 import { imageUploadLimit, messageImageLimit } from '../../shared/image-limits.ts';
-import type { WorkbenchItem } from '../../shared/workbench.ts';
+import type { CompactResult, WorkbenchItem } from '../../shared/workbench.ts';
 import { matchesQuote } from '../message-markdown.ts';
 import { workspacePath } from '../resources.ts';
 import { StoreError, planView, type Conversation, type Operation, type OperationInput, type WorkbenchStore } from '../workbench-store.ts';
@@ -98,6 +98,7 @@ export class Execution implements Participant {
     if (this.gate.saving(conversation.cwd)) throw new StoreError('workspace_save_in_progress', 409);
     if (this.gate.executionBlocked(conversation.cwd)) throw new StoreError('workspace_execution_blocked', 409);
     this.gate.assertNotDeleting(input.conversationId);
+    if (input.type === 'message') this.gate.assertNotCompacting(input.conversationId);
     const result = this.store.enqueueOperation(input);
     if (result.created) this.tasks.launch(this.dispatch(result.operation.id));
     return result.operation;
@@ -230,6 +231,40 @@ export class Execution implements Participant {
     const last = items.findLastIndex(item => item.plan && item.runId === state.runId && item.status === 'completed');
     return last >= 0 && !items.slice(last + 1).some(item => item.kind === 'user');
   }
+
+  compact(id: string, operationId: string): Promise<CompactResult> {
+    this.tasks.assertOpen();
+    return this.tasks.task(async () => {
+      const previous = this.store.compactionResult(id, operationId);
+      if (previous) return previous;
+      const initial = this.bindings.conversation(id);
+      this.gate.assertDispatchable(initial);
+      const adapter = this.bindings.adapter(initial);
+      if (!adapter.compact) throw new StoreError('compact_unavailable', 409);
+      await this.observation.observe(id);
+      await this.observation.sync(id);
+      const requests = await adapter.requests?.(initial.binding!);
+      this.tasks.assertOpen();
+      const conversation = this.bindings.conversation(id);
+      this.gate.assertDispatchable(conversation);
+      const existing = this.store.compactionResult(id, operationId);
+      if (existing) return existing;
+      if (this.gate.busy(id) || requests?.length || this.store.requests.busy(id) || conversation.state.plan?.pending ||
+        conversation.state.status !== 'idle' || !this.observation.messageAllowed(conversation)) throw new StoreError('compact_busy', 409);
+      this.store.startCompaction(id, operationId);
+      this.gate.beginCompaction(id);
+      try {
+        const result = await adapter.compact(conversation.binding!).catch(() => 'unknown' as const);
+        this.store.finishCompaction(operationId, result);
+        await this.observation.sync(id);
+        return result;
+      } finally {
+        this.gate.endCompaction(id);
+        this.observation.release(id);
+      }
+    });
+  }
+
   async setPlan(id: string, active: boolean): Promise<Conversation> {
     this.tasks.assertOpen(); this.gate.assertNotDeleting(id);
     const conversation = this.bindings.conversation(id); const adapter = this.bindings.adapter(conversation);

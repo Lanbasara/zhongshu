@@ -70,6 +70,34 @@ async function peer(t: TestContext, override?: (request: Request, socket: WebSoc
 }
 async function until(predicate: () => boolean) { for (let tries = 0; tries < 100; tries++) { if (predicate()) return; await delay(20); } assert.fail('Expected protocol observation did not arrive'); }
 
+test('Codex requests native compaction only on the idle bound thread, without sending a message', async t => {
+  let busy = false;
+  const p = await peer(t, request => {
+    if (request.method === 'thread/compact/start') return {};
+    if (busy && request.method === 'thread/read') return { thread: { id: saved.id, status: { type: 'active' } } };
+  });
+  assert.equal(await p.adapter.compact!(saved), 'started');
+  busy = true;
+  assert.equal(await p.adapter.compact!(saved), 'rejected');
+  assert.deepEqual(p.calls.filter(call => call.method === 'thread/compact/start').map(call => call.params), [{ threadId: saved.id }]);
+  assert.equal(p.calls.some(call => call.method === 'turn/start'), false);
+});
+
+test('Codex distinguishes a standalone compaction turn from automatic compaction inside a message turn', async t => {
+  let standalone = true;
+  const p = await peer(t, request => {
+    if (request.method === 'thread/items/list') return { data: [
+      { turnId: standalone ? 'manual' : 'run-1', item: { id: 'summary', type: 'contextCompaction' }, completedAtMs: 1 },
+      userItem('previous'),
+    ], nextCursor: null };
+  });
+  assert.equal((await p.adapter.history(saved)).standaloneCompactionRunId, 'manual');
+  standalone = false;
+  const automatic = await p.adapter.history(saved);
+  assert.equal(automatic.standaloneCompactionRunId, undefined);
+  assert.equal(automatic.items.at(-1)?.text, '上下文已压缩');
+});
+
 test('Codex discovers the previous closed turn and selected earlier turns without activating the source', async t => {
   const turns = [{ id: 'fourth', status: 'inProgress' }];
   const p = await peer(t, request => {

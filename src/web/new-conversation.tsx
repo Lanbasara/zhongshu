@@ -8,7 +8,7 @@ import { SkillEditor } from './patterns/composer-extras.tsx';
 import { DraftConfiguration } from './patterns/draft-configuration.tsx';
 import { Button } from './ui/controls.tsx';
 import { FilePicker } from './conversation-content.tsx';
-import { request, RequestError, readDraft, saveDraft, sendRefused } from './workbench-client.ts';
+import { isCompactCommand, request, RequestError, readDraft, saveDraft, sendRefused } from './workbench-client.ts';
 import { handOverUploads, uploadDrafts, putUpload, removeUpload, trackImageWrite, type UploadDraft } from './upload-drafts.ts';
 import { attachmentBytes, compressionLabel, imageUploadProblem, sendImage, stageImages, uploadImage } from './image-uploads.ts';
 import { readNewDraft, saveNewDraft, removeNewDraft, type NewDraft } from './new-conversation-state.ts';
@@ -191,7 +191,7 @@ function DraftComposer(props:Props & { saved: NewDraft }) {
     if(locked||busyRef.current)return;const previous=current.current;
     persist({...previous,text,skills:skills.length?skills:undefined});
     // Typing @ opens the file picker, as in an existing conversation.
-    if(text.endsWith('@')&&!previous.text.endsWith('@')&&!filesDisabled)setPicking(true);
+    if(!isCompactCommand(text)&&text.endsWith('@')&&!previous.text.endsWith('@')&&!filesDisabled)setPicking(true);
   };
   async function addImages(files:File[]) {
     if(busyRef.current||stagingRef.current||current.current.submission||!imagesReady||!initialized)return;
@@ -231,6 +231,7 @@ function DraftComposer(props:Props & { saved: NewDraft }) {
     if(conversationDeleted||busyRef.current||stagingRef.current||!initialized||!imagesReady)return;
     let value=current.current;
     const retrying = !!value.submission;
+    if (!retrying && isCompactCommand(value.text)) return;
     if(!value.submission&&(!valid||referencesNeedReview||(!value.text.trim()&&!uploads.length&&!value.references?.length)))return;
     busyRef.current=true;setBusy(true);setError('');setConfigurationFailed(false);const abort=new AbortController();controller.current=abort;
     try {
@@ -437,14 +438,15 @@ function DraftComposer(props:Props & { saved: NewDraft }) {
     if(previous.skills?.length)setError('已保留文字及技能标记；发送前会核验技能是否适用于当前 Power，不适用时请重新选择。');
   }
   const imageProblem=draft.submission?'':imageUploadProblem(uploads,attachmentBytes(draft.images));
+  const compactProblem=!draft.submission&&isCompactCommand(draft.text)?'请在已有对话中使用 /compact。':'';
   return <section className="new-draft-page"><div className="new-draft-content"><div className="new-draft-intro"><h2>要做点什么？</h2><p>选好工作区，写下要做的事。第一次发送时才会创建对话。</p></div>
     <div className="new-draft-workspace"><Folder size={15}/><label className="sr-only" htmlFor="draft-workspace">工作区</label><select id="draft-workspace" value={draft.workspaceId} disabled={locked||staging||!initialized} onChange={e=>changeWorkspace(e.target.value)}><option value="">选择工作区</option>{draft.workspaceId&&!workspace&&<option value={draft.workspaceId} disabled>工作区不可用</option>}{props.configuration.workspaces.map(w=><option key={w.id} value={w.id}>{w.label}</option>)}</select></div>
     {!props.configuration.workspaces.length&&<div className="state-notice"><p>先添加工作区，再开始对话。</p>{props.configuration.workspaceRoots?.length?<Button onClick={()=>{awaitingWorkspace.current={previous:props.addedWorkspace};props.onAddWorkspace();}}>添加工作区</Button>:<p>管理员尚未配置允许添加的目录，请先完成工作区配置。</p>}</div>}
     <ComposerView value={draft.text} onChange={text=>edit(text,[])} renderEditor={editor=><SkillEditor editor={{...editor,placeholder:'你想从哪里开始？'}} spans={draft.skills} picker={workspace&&catalog?.available&&skillsSupported&&!locked?{load:loadSkills,format:skillLabelText,limit:skillLimit}:undefined} onEdit={edit}/>}
       onSend={()=>void send()} onStop={()=>{}} onImages={files=>void addImages(files)} onFiles={()=>setPicking(true)} editDisabled={locked} imagesDisabled={locked||staging||!initialized||!imagesReady} filesDisabled={filesDisabled}
-      sendDisabled={conversationDeleted||busy||staging||!initialized||!imagesReady||!!imageProblem||(!draft.submission&&(!valid||referencesNeedReview||(!draft.text.trim()&&!uploads.length&&!draft.references?.length)))} sending={busy} running={false} model={model?.label??'选择模型'} permission={catalog?.permissions.find(p=>p.id===draft.configuration.permissionId)?.label??'选择权限'} configurationNote="首次发送后配置固定。"
+      sendDisabled={conversationDeleted||busy||staging||!initialized||!imagesReady||!!imageProblem||!!compactProblem||(!draft.submission&&(!valid||referencesNeedReview||(!draft.text.trim()&&!uploads.length&&!draft.references?.length)))} sending={busy} running={false} model={model?.label??'选择模型'} permission={catalog?.permissions.find(p=>p.id===draft.configuration.permissionId)?.label??'选择权限'} configurationNote="首次发送后配置固定。"
       configurationControls={<DraftConfiguration catalogs={props.configuration.harnesses} harnessId={draft.harnessId} configuration={draft.configuration} disabled={locked||!initialized} onPowerChange={switchPower} onConfigurationChange={configuration=>persist({...current.current,configuration})}/>}
-      hasMaterials={!!uploads.length||!!draft.references?.length} error={error||imageProblem||(configurationFailed?configurationFailedMessage:'')} materials={<>{uploads.length>0&&<div className="attachment-tray">{uploads.map(item=><StagedImage key={item.id} item={item} disabled={locked||staging} onRemove={()=>void removeImage(item.id)}/>)}</div>}{draft.references?.map((r,index)=><div className="reference-card" key={index}><FileText size={14}/><span>{r.type==='file'?r.path:r.text}</span><button type="button" aria-label="移除引用" disabled={locked} onClick={()=>persist({...current.current,references:current.current.references?.filter((_,i)=>i!==index)})}><X size={14}/></button></div>)}</>}/>
+      hasMaterials={!!uploads.length||!!draft.references?.length} error={error||compactProblem||imageProblem||(configurationFailed?configurationFailedMessage:'')} materials={<>{uploads.length>0&&<div className="attachment-tray">{uploads.map(item=><StagedImage key={item.id} item={item} disabled={locked||staging} onRemove={()=>void removeImage(item.id)}/>)}</div>}{draft.references?.map((r,index)=><div className="reference-card" key={index}><FileText size={14}/><span>{r.type==='file'?r.path:r.text}</span><button type="button" aria-label="移除引用" disabled={locked} onClick={()=>persist({...current.current,references:current.current.references?.filter((_,i)=>i!==index)})}><X size={14}/></button></div>)}</>}/>
     {referencesNeedReview&&<p className="new-draft-status" role="status">文件引用来自原工作区。请切回原工作区，或移除旧引用后重新选择。</p>}
     {skillsSupported===false&&<p className="new-draft-status">当前 Power 暂未提供首发技能目录。</p>}
     {!draft.submission&&preparationState==='loading'&&<p className="new-draft-status" role="status">正在准备首发技能…</p>}

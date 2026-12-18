@@ -20,6 +20,7 @@ export class Gate {
   private readonly store: WorkbenchStore;
   private deletionGuard: (id: string) => boolean;
   private readonly busyConversations = new Map<string, number>();
+  private readonly compacting = new Set<string>();
   private readonly preparingConversations = new Set<string>();
   private readonly draftPreparations = new Map<string, DraftPreparation>();
 
@@ -55,7 +56,12 @@ export class Gate {
   releaseDeletion(id: string): void { this.deleting.delete(id); }
 
   // Dispatches in flight (written by execution and queue).
-  busy(id: string): boolean { return this.busyConversations.has(id); }
+  busy(id: string): boolean { return this.busyConversations.has(id) || this.compacting.has(id); }
+  beginCompaction(id: string): void { this.compacting.add(id); }
+  endCompaction(id: string): void { this.compacting.delete(id); }
+  assertNotCompacting(id: string): void {
+    if (this.compacting.has(id)) throw new StoreError('compact_busy', 409);
+  }
   occupy(id: string): void { this.busyConversations.set(id, (this.busyConversations.get(id) ?? 0) + 1); }
   vacate(id: string): void {
     const count = (this.busyConversations.get(id) ?? 1) - 1;

@@ -7,7 +7,7 @@ import { answerableMethods, parseServerRequest, type Parsed } from './requests.t
 import { imageSchema, inputFields } from '../../shared/content.ts';
 import { base64Length, imageCountLimit, imageUploadLimit } from '../../shared/image-limits.ts';
 import { revisionSchema, skillRequiresNextTurn, subagentIdSchema, subagentLimit } from '../../shared/workbench.ts';
-import type { QueueDelivery, RequestAnswer } from '../../shared/workbench.ts';
+import type { CompactResult, QueueDelivery, RequestAnswer } from '../../shared/workbench.ts';
 import { configuredThread, cursor, itemsPage, mapItem, nativeId, nativeItem, record, threadStatus, turn } from './protocol.ts';
 import { nativeSkill, resolveSkillInput, skillOptions, type NativeSkill } from '../skills.ts';
 
@@ -623,7 +623,15 @@ class CodexAdapter implements HarnessAdapter {
       if (next && seen.has(next)) throw new HarnessError('codex_history_no_progress');
       if (next) seen.add(next);
     } while (next && entries.length < size && bytes < 8 * 1024 * 1024);
-    return { items: entries.reverse().map(entry => mapItem(entry.item, entry.turnId, binding.cwd, entry.completedAtMs === null && entry.item.type !== 'userMessage', typeof entry.completedAtMs === 'number')), olderCursor: next ?? null };
+    const newest = entries[0];
+    // Only classify a whole turn. Automatic compaction can share a turn with a real message.
+    const standalone = !after && newest?.item.type === 'contextCompaction' &&
+      (entries[1] ? entries[1].turnId !== newest.turnId : !next);
+    return {
+      items: entries.reverse().map(entry => mapItem(entry.item, entry.turnId, binding.cwd, entry.completedAtMs === null && entry.item.type !== 'userMessage', typeof entry.completedAtMs === 'number')),
+      olderCursor: next ?? null,
+      ...(standalone ? { standaloneCompactionRunId: newest.turnId } : {}),
+    };
   }
 
   async readImage(_binding: Binding, path: string): Promise<string> {
@@ -657,6 +665,21 @@ class CodexAdapter implements HarnessAdapter {
     if (!resolved) return;
     return [...userInput({ ...operation, text: resolved.text }), ...resolved.skills.map(skill => ({ type: 'skill', name: skill.name, path: skill.path }))];
   }
+  async compact(input: Binding): Promise<CompactResult> {
+    const binding = parse(bindingSchema, input);
+    this.retain(binding.id);
+    try {
+      const current = await this.state(binding);
+      if (!current.configurationVerified || current.status !== 'idle' || current.pendingInputs || (await this.requests(binding)).length)
+        return 'rejected';
+      // The empty acknowledgement only starts a turn. Completion comes from contextCompaction items.
+      const result = await this.rpc.request('thread/compact/start', { threadId: binding.id });
+      return z.object({}).strict().safeParse(result).success ? 'started' : 'unknown';
+    } catch (error) {
+      return error instanceof RpcError && error.nativeCode !== undefined ? 'rejected' : 'unknown';
+    } finally { await this.release(binding.id); }
+  }
+
   async submit(input: Binding, rawOperation: HarnessInput): Promise<Receipt> {
     const binding = parse(bindingSchema, input); const operation = parse(operationSchema, rawOperation);
     this.retain(binding.id);

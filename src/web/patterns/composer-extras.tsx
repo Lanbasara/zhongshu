@@ -1,5 +1,5 @@
-import { useCallback, useId, useLayoutEffect, useRef, useState, type ComponentPropsWithRef } from 'react';
-import { Box, Database } from 'lucide-react';
+import { Fragment, useCallback, useId, useLayoutEffect, useRef, useState, type ComponentPropsWithRef } from 'react';
+import { Box, Database, Minimize2 } from 'lucide-react';
 import { Popover } from 'radix-ui';
 import './composer-extras.css';
 
@@ -45,9 +45,11 @@ function editedSpans(before: string, after: string, spans: SkillReference[], edi
 type SkillCatalog = { status: 'loading' | 'unavailable' } | { status: 'ready'; options: readonly SkillOption[] };
 const loading = { status: 'loading' } as const;
 const emptySpans: SkillReference[] = [];
+const compactOption = { command: '/compact', description: '压缩上下文' } as const;
 
-export function SkillEditor({ editor, spans = emptySpans, picker, onEdit }: {
+export function SkillEditor({ editor, spans = emptySpans, picker, compact, onEdit }: {
   editor: TextareaProps; spans?: SkillReference[]; picker?: Picker;
+  compact?: { blocked?: string };
   onEdit(text: string, spans: SkillReference[]): void;
 }) {
   const value = typeof editor.value === 'string' ? editor.value : '';
@@ -82,8 +84,12 @@ export function SkillEditor({ editor, spans = emptySpans, picker, onEdit }: {
   const loadSkills = picker?.load;
   const slash = cursor === null || editor.disabled || !loadSkills ? null : slashAt(value, cursor);
   const open = slash !== null;
-  const matches = slash && catalog.status === 'ready' ? catalog.options.filter(skill =>
+  const skills = slash && catalog.status === 'ready' ? catalog.options.filter(skill =>
     [skill.name, skill.label, skill.description].some(text => text.toLowerCase().includes(slash.query))) : [];
+  // A local command is available before (and independent of) the native skill list.
+  const showCommand = compact && slash && !value.slice(0, slash.start).trim() &&
+    (compactOption.command.includes(slash.query) || compactOption.description.includes(slash.query));
+  const matches = showCommand ? [compactOption, ...skills] : skills;
   const match = matches[active];
   useLayoutEffect(() => {
     setCatalog(loading);
@@ -97,16 +103,18 @@ export function SkillEditor({ editor, spans = emptySpans, picker, onEdit }: {
     return () => controller.abort();
   }, [loadSkills, open]);
 
-  function select(skill: SkillOption) {
+  function select(skill: SkillOption | typeof compactOption) {
     if (!slash || !field.current || !picker) return;
-    const label = picker.format(skill.label);
+    const command = 'command' in skill;
+    if (command && compact?.blocked) return;
+    const label = command ? skill.command : picker.format(skill.label);
     const after = value.slice(slash.end);
     const space = /^\s/u.test(after) ? '' : ' ';
     const text = value.slice(0, slash.start) + label + space + after;
     const retained = moveSpans(spans, slash, text.length - value.length);
     if (text.length > (editor.maxLength ?? 16000) || retained.length >= picker.limit) { setLimitReached(true); return; }
     const end = slash.start + label.length;
-    const next = [...retained, { id: skill.id, label: skill.label, start: slash.start, end }].sort((a, b) => a.start - b.start);
+    const next = command ? retained : [...retained, { id: skill.id, label: skill.label, start: slash.start, end }].sort((a, b) => a.start - b.start);
     pendingCaret.current = end + (space || after.startsWith(' ') ? 1 : 0);
     setCursor(null);
     onEdit(text, next);
@@ -137,15 +145,21 @@ export function SkillEditor({ editor, spans = emptySpans, picker, onEdit }: {
     {slash && <Popover.Portal><Popover.Content className="writing-skills" role="presentation" side="top" sideOffset={24} collisionPadding={10}
       onOpenAutoFocus={event => event.preventDefault()} onCloseAutoFocus={event => event.preventDefault()}
       onInteractOutside={event => { if (event.target === field.current) event.preventDefault(); }}>
-      <div className="writing-skills-heading" id={`${listId}-heading`}>可用技能</div>
-      <div className="writing-skills-list" id={listId} role="listbox" aria-labelledby={`${listId}-heading`}>
-        {matches.map((skill, index) => <button key={skill.id} id={`${listId}-${index}`} ref={index === active ? selected : undefined}
-          className="writing-skill" type="button" role="option" tabIndex={-1} aria-selected={index === active}
-          onMouseDown={event => event.preventDefault()} onClick={() => select(skill)}>
-          <Box size={16} aria-hidden="true"/>
-          <span><strong>{skill.label}</strong><small>{skill.description}</small></span>
-          {index === active && <kbd aria-hidden="true">Tab</kbd>}
-        </button>)}
+      <div className="writing-skills-list" id={listId} role="listbox" aria-label={showCommand ? '命令与技能' : '可用技能'}>
+        {matches.map((option, index) => {
+          const command = 'command' in option;
+          const blocked = command ? compact?.blocked : undefined;
+          return <Fragment key={command ? option.command : option.id}>
+            {(command || index === (showCommand ? 1 : 0)) && <div className="writing-skills-heading" role="presentation">{command ? '命令' : '可用技能'}</div>}
+            <button id={`${listId}-${index}`} ref={index === active ? selected : undefined}
+              className="writing-skill" type="button" role="option" tabIndex={-1} aria-selected={index === active} disabled={!!blocked}
+              onMouseDown={event => event.preventDefault()} onClick={() => select(option)}>
+              {command ? <Minimize2 size={16} aria-hidden="true"/> : <Box size={16} aria-hidden="true"/>}
+              <span><strong>{command ? option.command : option.label}</strong><small>{blocked ?? option.description}</small></span>
+              {index === active && !blocked && <kbd aria-hidden="true">Tab</kbd>}
+            </button>
+          </Fragment>;
+        })}
       </div>
       {limitReached ? <div className="writing-skills-empty" role="status">已达输入上限，请缩短草稿或移除一项技能。</div>
         : matches.length ? <div className="writing-skills-hint"><span>↑ ↓ 切换</span><span>Tab 选择</span><span>Esc 关闭</span></div>

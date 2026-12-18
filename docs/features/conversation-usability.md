@@ -23,6 +23,7 @@
 | U13 | 在输入框下查看本对话累计 Token 与上下文占用，刷新、压缩和缺数据时仍能区分两者 |
 | U14 | 正文里指向工作区文件的链接点开即在阅读器中打开该文件；越界、隐藏或带协议的路径不成为文件链接 |
 | U15 | 正常发送的等待不出现核对提示；原生状态无法核实或操作结果未确认时，正文区顶部一条提示说清状态、原因、保留内容与不自动重发，可查询原生结果，输入框上方不再出现该提示 |
+| U16 | 从已有对话的输入框发起原生上下文压缩，保留历史并在当前对话继续 |
 
 编号用于引用验证场景。U01 是整体验收主线，U02–U13 是其针对性分支。分支证据各自注明覆盖的 Harness。
 
@@ -108,10 +109,17 @@
 
 原生读回先核对绑定身份。在本次隔离应用中从浏览器地址取得产品对话 ID，以只读方式在本次 `zhongshu.sqlite` 按 ID 查询 `workbench_conversations` 的 `json_extract(binding_json, '$.id')`。只保留原生 ID 及本次合成用量证据。
 
-1. 在 U12 的两端真实对话各完成两次模型请求。对照浮层累计值、已用量与窗口容量。Codex 从隔离原生连接记录 `thread/tokenUsage/updated` 的 `total.totalTokens`、`last.totalTokens` 和 `modelContextWindow`。DSH 查 `session/projections`，累计值为 `tokenUsage` 四项之和，上下文优先用 `contextPressure.projectedTokens`，回退用 `pressureTokens`。只读本次原生绑定。记录数值和百分比，区分近似显示与精确累计值。
-2. 完整刷新、切到另一对话再切回，确认数据归属。用足够长的合成对话触发原生压缩，或从隔离 Host 请求压缩（Codex 为 App Server 的 `thread/compact/start`）。DSH 可将约 26 KiB ASCII 合成材料分两条发送，每条少于 16,000 字符，再由隔离 Host 客户端对该会话执行 `commands/execute`（命令 `/compact`）。在中书输入框里打 `/compact` 只是一条普通消息，DSH 不会因此压缩。核对原生事件和独立读数。占用变小时圆环与详情随之变化，累计值不因压缩降低。只有原生缺少容量或 fixture 分支可检验容量缺失。
+1. 在 U12 的两端真实对话各完成两次模型请求。对照浮层累计值、已用量与窗口容量。Codex 从隔离原生连接记录 `thread/tokenUsage/updated` 的 `total.totalTokens`、`last.totalTokens` 和 `modelContextWindow`。DSH 查 `session/projections`（`{request: {sessionId}}`）或 `session/follow` 首帧的 `projections.values`，累计值为 `tokenUsage` 四项之和，上下文优先用 `contextPressure.projectedTokens`，回退用 `pressureTokens`。只读本次原生绑定。记录数值和百分比，区分近似显示与精确累计值。
+2. 完整刷新、切到另一对话再切回，确认数据归属。用足够长的合成对话触发原生自动压缩，或按下方 U16 手动压缩。核对原生事件和独立读数。占用变小时圆环与详情随之变化，累计值不因压缩降低。只有原生缺少容量或 fixture 分支可检验容量缺失。
 
 **Fixture 分支。** 按[共同入口](README.md)建 Fixture A 和 B。A 提供上述两项合成技能，B 为空。对本轮唯一标题运行 `node test/support/feature-fixture.ts <disable-skills|usage-full|usage-compact|usage-total-only> --root "$zh_verify_root" --title '<标题>'`。`disable-skills` 后发送旧引用，核对草稿或排队条目保留，`inspect` 的接收操作 ID 未增加。依次运行三个用量命令，观察 `18% → 8% → 暂无数据`，精确累计值一直为 `176,222,262`，最后一次只显示累计入口。刷新后核对本对话数值，B 无用量。fixture 覆盖工作台与浏览器行为，原生调用与统计口径各用真实 Host 验证。
+
+### U16 手动压缩上下文
+
+1. 按[共同入口的 Native 分支](README.md#native真实接入分支)分别建立真实 Codex 和 DSH 对话。发送两段各约 13 KiB 的不同 ASCII 合成材料，每条少于 16,000 字符，要求简短回复。等到空闲，按 U13 记下绑定、用量和用户消息数。
+2. 在空输入框键入 `/`，看到“命令”下的 `/compact`，有技能时另列“可用技能”。输入 `/压缩` 后用 Tab 或点选补全。此时还未执行。追加一段唯一的测试尾文，点“压缩上下文”或按提交快捷键。也可直接键入 `/compact`。检查私有工作台 `POST /conversations/:id/compact` 只带操作 `id`，不发普通消息或排队请求。相同 ID 重放不再压缩。正文中间提及该命令仍是普通消息。
+3. 分清已发起、完成、无可压缩内容和结果未知。Codex 的 `thread/compact/start` 回执仅表示受理，在绑定线程的原生记录查完成的 `contextCompaction` 或 `context_compacted`。DSH 由 `commands/execute` 执行固定的 `/compact`，在同会话事件中查 `compaction/start`、`compaction/summary`、`compaction/end`。材料不足时可增加一轮后重新验证。按原生用户输入计数，Codex 看 `UserMessage`，DSH 看 `user/message` 中 `source.kind` 为 `user` 且带 `rpcId` 的事件，排除原生压缩记录。确认数量不变，用户输入没有命令和测试尾文，按 U13 对照用量。刷新后历史仍在，继续发一条消息，核对新回复和同一原生绑定。
+4. 在执行中、有排队消息或等待回答、审批时尝试，确认入口不可执行，直接输入命令也不会排队。以独立操作 ID 直接请求同一路由，服务端应拒绝且没有新增压缩。新对话草稿不能把命令作为首条消息发送。回执丢失不自动重试。定向回归见 `test/workbench-http.test.ts`、`test/send-refused.test.ts` 和两端适配器测试。
 
 ## Gotchas
 

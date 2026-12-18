@@ -1,4 +1,5 @@
 import { createDeletionStore, type DeletionStore } from './conversation-deletions.ts';
+import { compactResultSchema, type CompactResult } from '../shared/workbench.ts';
 import { createSubagentStore, summarizeSubagents, type SubagentStore } from './subagent-store.ts';
 import { createRequestStore, type RequestStore } from './request-store.ts';
 import { createHash, randomUUID } from 'node:crypto';
@@ -102,6 +103,9 @@ export interface WorkbenchStore {
   setConversationState(id: string, change: { readiness?: Readiness; state?: NativeState; error?: string | null }): Conversation;
   setUsage(id: string, value: ConversationUsage): void;
   enqueueOperation(input: OperationInput): { operation: Operation; created: boolean };
+  compactionResult(id: string, operationId: string): CompactResult | undefined;
+  startCompaction(id: string, operationId: string): void;
+  finishCompaction(operationId: string, result: CompactResult): void;
   getOperation(id: string): Operation | null;
   isScheduledOperation(id: string): boolean;
   isScheduledRun(conversationId: string, runId: string): boolean;
@@ -677,6 +681,19 @@ export function createWorkbenchStore(db: DatabaseSync, options: { now?: () => nu
         db.prepare('UPDATE workbench_conversations SET usage_json=? WHERE id=?').run(json, id);
         changed(id, undefined, 'state');
       });
+    },
+    compactionResult(id, operationId) {
+      const row = db.prepare('SELECT conversation_id, result FROM workbench_compactions WHERE id = ?').get(operationId);
+      if (!row) return;
+      if (row.conversation_id !== id) throw new StoreError('operation_id_conflict', 409);
+      return parse(compactResultSchema, row.result, 'corrupt_workbench_data');
+    },
+    startCompaction(id, operationId) {
+      // Until a positive response arrives even a crash must leave this operation non-replayable.
+      db.prepare('INSERT INTO workbench_compactions(id, conversation_id, created_at) VALUES(?, ?, ?)').run(operationId, id, now());
+    },
+    finishCompaction(operationId, result) {
+      db.prepare('UPDATE workbench_compactions SET result = ? WHERE id = ?').run(result, operationId);
     },
     enqueueOperation(value) {
       const input = parse(operationInputSchema, value);

@@ -147,6 +147,8 @@ export type HistoryPage = {
   items: NativeItem[];
   olderCursor: string | null;
   usage?: ConversationUsage;
+  /** A turn containing only native context maintenance has no new message result. */
+  standaloneCompactionRunId?: string;
 };
 export type Receipt =
   | { outcome: 'accepted'; runId?: string }
@@ -207,6 +209,8 @@ export interface HarnessAdapter {
   readonly planMode?: 'per-turn' | 'native';
   /** Turn native Plan mode on or off (`native` Harnesses). Repeating the same request is harmless. */
   setPlan?(binding: Binding, active: boolean): Promise<Receipt>;
+  /** Manual compaction may acknowledge the start before the native summary exists. */
+  compact?(binding: Binding): Promise<import('../shared/workbench.ts').CompactResult>;
   catalog(): Promise<Catalog>;
   /** Verify the account with the vendor. Rejects when the Host cannot be reached. */
   account?(): Promise<NativeAccount>;

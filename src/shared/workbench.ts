@@ -59,6 +59,9 @@ export const conversationSchema = z.object({
   /** The native automation that created this conversation (ADR 0021); such conversations sit under their automation. */
   automationId: boundedText(240).optional(),
 }).strict();
+export const compactResultSchema = z.enum(['started', 'completed', 'empty', 'rejected', 'unknown']);
+export type CompactResult = z.infer<typeof compactResultSchema>;
+export const compactResponseSchema = z.object({ result: compactResultSchema }).strict();
 const operationStatusSchema = z.enum(['queued', 'dispatching', 'accepted', 'unknown', 'rejected']);
 export const subagentStopSchema = z.object({ id: z.uuid(), status: operationStatusSchema, reason: boundedText(4096).nullable(), updatedAt: revisionSchema }).strict();
 export const subagentSchema = z.object({
