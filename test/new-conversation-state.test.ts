@@ -8,6 +8,7 @@ import { readDraft, saveDraft } from '../src/web/workbench-client.ts';
 test('an uncertain manual compaction keeps its original receipt identity across reloads', () => withStorage(() => {
   const draft = { text: '/compact local only', compactId: '124a0139-665b-45f4-80c9-8595237f0442' };
   assert.equal(saveDraft('conversation', draft), true);
+  assert.deepEqual(readDraft('other'), { text: '' });
   assert.deepEqual(readDraft('conversation'), draft);
 }));
 
