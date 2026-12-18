@@ -46,6 +46,7 @@ export const subagentSummarySchema = z.object({
   unverified: z.number().int().min(0).max(subagentLimit), resultsPending: z.boolean(), revision: revisionSchema,
 }).strict();
 export const conversationSchema = z.object({
+  fork: z.object({ sourceId: z.uuid(), runId: identifierSchema }).strict().optional(),
   id: z.uuid(), title: boundedText(200), harnessId: z.enum(['codex', 'dsh']), workspaceId: identifierSchema,
   configuration: configurationSchema, readiness: z.enum(['preparing', 'ready', 'blocked']),
   archived: z.boolean().default(false), state: stateSchema, error: boundedText(4096).nullable(), createdAt: revisionSchema,
@@ -119,6 +120,7 @@ export const createConversationSchema = z.object({
   configuration: configurationSchema, title: boundedText(200).min(1).optional(), preparationId: z.uuid().optional(),
 }).strict();
 export const conversationTitleSchema = boundedText(200).refine(title => !!title.trim() && !title.includes('\0'));
+export const forkConversationSchema = z.object({ id: z.uuid(), runId: identifierSchema }).strict();
 export const conversationManagementSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('rename'), title: conversationTitleSchema }).strict(),
   z.object({ action: z.literal('archive'), archived: z.boolean() }).strict(),

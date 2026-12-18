@@ -226,8 +226,10 @@ export interface HarnessAdapter {
   prepareDraft?(input: { id: string; cwd: string }): Promise<SkillOption[]>;
   /** Persist the identity immediately, before later model/permission setup can fail. */
   create(input: { cwd: string; configuration: Configuration; title?: string; preparedId?: string }, onBound: (binding: Binding) => void): Promise<Binding>;
+  /** Copy a verified, completed turn prefix into a new independent conversation. Never send input. */
+  fork?(source: Binding, runId: string, title: string, onBound: (binding: Binding) => void): Promise<Binding>;
   /** A target may precede the current/latest run (for example a later native notification turn). Never infer its terminal result from that ordering. */
-  state(binding: Binding, targetRunId?: string): Promise<NativeState>;
+  state(binding: Binding, targetRunId?: string, purpose?: 'fork'): Promise<NativeState>;
   history(binding: Binding, olderCursor?: string, limit?: number): Promise<HistoryPage>;
   /** operationId is retained in the native message for reconciliation. Never auto-resend. */
   submit(binding: Binding, operation: HarnessInput): Promise<Receipt>;

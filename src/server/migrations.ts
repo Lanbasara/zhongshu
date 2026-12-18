@@ -384,6 +384,11 @@ export const productMigrations: Migration[] = [{ version: 2, sql: `
     WHERE status IN ('applying', 'unknown', 'restart-required');
 ` }, { version: 29, sql: `
   ALTER TABLE workbench_conversations ADD COLUMN abandoned_first_operation_id TEXT;
+` }, { version: 30, sql: `
+  ALTER TABLE workbench_conversations ADD COLUMN fork_source TEXT REFERENCES workbench_conversations(id) ON DELETE RESTRICT;
+  ALTER TABLE workbench_conversations ADD COLUMN fork_run TEXT;
+  ALTER TABLE workbench_conversations ADD COLUMN fork_number INTEGER;
+  CREATE UNIQUE INDEX workbench_forks ON workbench_conversations(fork_source, fork_number) WHERE fork_source IS NOT NULL;
 ` }];
 
 /** Runs inside restoreDatabase's private staging transaction, before the database is published. */

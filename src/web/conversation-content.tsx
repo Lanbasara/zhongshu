@@ -2,7 +2,7 @@ import { Fragment, memo, useContext, useEffect, useMemo, useRef, useState, type 
 import { Streamdown, defaultRemarkPlugins } from 'streamdown';
 import { code } from '@streamdown/code';
 import { cjk } from '@streamdown/cjk';
-import { Check, ClipboardList, Clock, Copy, FileText, Info, Quote, X, ImageIcon } from 'lucide-react';
+import { Check, ClipboardList, Clock, Copy, FileText, GitFork, Info, Quote, X, ImageIcon } from 'lucide-react';
 import type { TurnFileSummary, WorkbenchItem } from '../shared/workbench.ts';
 import type { MessageReference, ImageAttachment } from '../shared/content.ts';
 import { referenceSchema } from '../shared/content.ts';
@@ -42,7 +42,8 @@ export function MarkdownText({ text }: { text: string }) {
   return <div className="message-text"><Streamdown plugins={{ code, cjk }} remarkPlugins={plainRemarkPlugins} components={markdownComponents} skipHtml urlTransform={(url, key) => key === 'href' ? linkUrl(url) : safeUrl(url)}>{text}</Streamdown></div>;
 }
 
-export function Message({ item, conversation, onQuote, onOpenLink }: {
+export function Message({ item, conversation, onQuote, onOpenLink, forkAction }: {
+  forkAction?: ReactNode;
   item: WorkbenchItem; conversation: string; onQuote(reference: MessageReference): void;
   /** Open a workspace file the message links to; without it such links read as text. */
   onOpenLink?(path: string, trigger: HTMLButtonElement): void;
@@ -74,6 +75,7 @@ export function Message({ item, conversation, onQuote, onOpenLink }: {
   const actions = item.text && item.kind !== 'notice' && <div className="message-actions">
     <button type="button" aria-label="复制消息" title={copied ? '已复制' : '复制'} onClick={() => { void navigator.clipboard.writeText(item.text).then(() => { setCopied(true); setTimeout(() => setCopied(false),1500); }).catch(() => {}); }}>{copied ? <Check size={14}/> : <Copy size={14}/>}</button>
     <button type="button" aria-label="引用所选文字" title="引用所选文字" onClick={quote}><Quote size={14}/></button>
+    {forkAction}
   </div>;
   const body = <div className="message-text">{item.kind === 'assistant' ? <Streamdown plugins={{ code, cjk }} remarkPlugins={remarkPlugins} components={components} skipHtml urlTransform={(url, key) => key === 'href' ? linkUrl(url) : safeUrl(url) || (key === 'src' && imageSource(url) ? url : '')} isAnimating={item.status === 'running'}>{item.text || (item.status === 'running' ? '正在生成…' : '')}</Streamdown> : item.text}</div>;
   if (item.kind === 'assistant' && !item.text && item.status !== 'running' && !item.images?.length && !item.references?.length) return null;
@@ -123,7 +125,10 @@ export function ToolGroup({ items, runState, lastOfRun }: { items: WorkbenchItem
 }
 
 /** Group tools without reordering text or merging actions from separate native turns. */
-export const Transcript = memo(function Transcript({ items, conversation, onQuote, turnFiles, activeRun, activeFile, unavailableFiles, workspaceUnavailable, onOpenFile, onOpenLink, renderCollaboration, runState }: {
+export const Transcript = memo(function Transcript({ items, conversation, onQuote, turnFiles, activeRun, activeFile, unavailableFiles, workspaceUnavailable, onOpenFile, onOpenLink, renderCollaboration, runState, onFork, forking, hasNewer }: {
+  onFork?(runId: string): void;
+  forking?: string;
+  hasNewer?: boolean;
   items: WorkbenchItem[]; conversation: string; onQuote(reference: MessageReference): void;
   turnFiles?: ReadonlyMap<string, TurnFileSummary>; activeRun?: string; activeFile?: { runId: string; path: string };
   unavailableFiles?: ReadonlySet<string>; workspaceUnavailable?: boolean;
@@ -160,8 +165,13 @@ export const Transcript = memo(function Transcript({ items, conversation, onQuot
     const run = last.runId;
     const summary = run && run !== activeRun && lastItem.get(run) === last.id ? turnFiles?.get(run) : undefined;
     const native = group.tools && run !== undefined ? runState?.(run) : undefined;
+    const forkAction = onFork && run && lastItem.get(run) === last.id && (!hasNewer || items.at(-1)?.runId !== run)
+      && last.kind === 'assistant' && last.status === 'completed' &&
+      <button type="button" className="fork-turn" title="新对话与原对话共享当前工作区文件" disabled={!!forking} onClick={() => onFork(run)}>
+        <GitFork size={14}/>{forking === run ? '正在分叉…' : '从这里分叉'}
+      </button>;
     return <Fragment key={group.key}>
-      {group.collaboration ? renderCollaboration!(group.collaboration) : group.tools ? <ToolGroup items={group.tools} {...(native ? { runState: native } : {})} lastOfRun={run !== undefined && lastToolGroup.get(run) === group.key}/> : <Message item={group.message!} conversation={conversation} onQuote={onQuote} {...(onOpenLink ? { onOpenLink } : {})}/>}
+      {group.collaboration ? renderCollaboration!(group.collaboration) : group.tools ? <ToolGroup items={group.tools} {...(native ? { runState: native } : {})} lastOfRun={run !== undefined && lastToolGroup.get(run) === group.key}/> : <Message item={group.message!} conversation={conversation} onQuote={onQuote} forkAction={forkAction} {...(onOpenLink ? { onOpenLink } : {})}/>}
       {summary && onOpenFile && <TurnFiles key={summary.runId} activePath={activeFile?.runId === summary.runId ? activeFile.path : undefined}
         limited={summary.limited} onOpen={(path, trigger) => onOpenFile(summary.runId, path, trigger)}
         files={summary.paths.map(path => ({ path, unavailable: workspaceUnavailable || unavailableFiles?.has(JSON.stringify([summary.runId, path])) }))}/>}

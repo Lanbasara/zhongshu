@@ -431,18 +431,52 @@ class CodexAdapter implements HarnessAdapter {
       const model = (await this.catalog()).models.find(value => value.id === selected.configuration.modelId);
       if (!model?.reasoningEfforts?.some(value => value.id === selected.configuration.reasoningEffort)) throw new HarnessError('codex_reasoning_effort_unavailable');
     }
-    const approvalPolicy = approvalPolicyFor(selected.configuration.permissionId);
+    return this.startThread(selected, onBound);
+  }
+
+  async fork(source: Binding, runId: string, title: string, onBound: (binding: Binding) => void): Promise<Binding> {
+    const parent = parse(bindingSchema, source);
+    return this.startThread({ cwd: parent.cwd, configuration: parent.configuration, title: parse(titleSchema, title) }, onBound,
+      { threadId: parent.id, lastTurnId: parse(nativeId, runId), approvalPolicy: parent.details.approvalPolicy });
+  }
+
+  private async startThread(selected: { cwd: string; configuration: Configuration; title?: string }, onBound: (binding: Binding) => void,
+    fork?: { threadId: string; lastTurnId: string; approvalPolicy: string }): Promise<Binding> {
+    const approvalPolicy = fork?.approvalPolicy ?? approvalPolicyFor(selected.configuration.permissionId);
     const config = { ...this.workspaceToolConfig(selected.configuration.permissionId),
       ...(selected.configuration.reasoningEffort ? { model_reasoning_effort: selected.configuration.reasoningEffort } : {}) };
-    const response = await this.rpc.request('thread/start', { ...(Object.keys(config).length ? { config } : {}),
+    const params = { ...(Object.keys(config).length ? { config } : {}),
       cwd: selected.cwd, model: selected.configuration.modelId, permissions: this.nativePermission(selected.configuration.permissionId),
-      approvalPolicy, historyMode: 'paginated', ephemeral: false });
-    // Persist only identity and requested configuration before examining the remaining native response.
+      approvalPolicy, ephemeral: false };
+    let response: unknown;
+    try {
+      response = fork
+        ? await this.rpc.request('thread/fork', { ...params, threadId: fork.threadId, lastTurnId: fork.lastTurnId, excludeTurns: true })
+        : await this.rpc.request('thread/start', { ...params, historyMode: 'paginated' });
+    } catch (error) {
+      if (fork && error instanceof RpcError && error.nativeCode !== undefined && [-32600, -32601, -32602].includes(error.nativeCode))
+        throw new HarnessError('fork_rejected');
+      throw error;
+    }
+    // Only a verified fork may be bound. Never name or reconfigure a foreign thread.
     const identity = parse(z.object({ thread: z.object({ id: nativeId }) }), response);
     const binding: Binding = { id: identity.thread.id, cwd: selected.cwd, configuration: selected.configuration, details: { version: 1, approvalPolicy, ...(selected.title ? { title: selected.title } : {}) } };
     let retained = false;
     try {
-      try { onBound(binding); } catch { throw new HarnessError('codex_binding_persistence_failed'); }
+      if (fork) {
+        const child = z.object({ thread: z.object({ forkedFromId: nativeId }) }).safeParse(response);
+        if (!child.success || binding.id === fork.threadId || child.data.thread.forkedFromId !== fork.threadId)
+          throw new HarnessError('fork_identity_mismatch');
+        // Hosts that ignore the cutoff must not expose later turns or an empty thread.
+        const latest = parse(z.object({ data: z.array(turn).max(1) }), await this.rpc.request('thread/turns/list', {
+          threadId: binding.id, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded',
+        })).data[0];
+        if (latest?.id !== fork.lastTurnId || latest.status !== 'completed') throw new HarnessError('fork_identity_mismatch');
+      }
+      try { onBound(binding); } catch (error) {
+        if (fork && error instanceof HarnessError && error.code === 'fork_identity_mismatch') throw error;
+        throw new HarnessError('codex_binding_persistence_failed');
+      }
       this.retain(binding.id); retained = true;
       const started = parse(configuredThread, response);
       if (!matches(binding, started, this.workspaceToolsProfile)) throw new HarnessError('codex_configuration_mismatch');
@@ -462,10 +496,13 @@ class CodexAdapter implements HarnessAdapter {
     } finally { if (retained) await this.release(binding.id); else await this.releaseUnused(binding.id); }
   }
 
-  private async terminalRun(binding: Binding, targetRunId: string): Promise<NativeState['terminalStatus']> {
+  private async terminalRun(binding: Binding, targetRunId: string, purpose?: 'fork'): Promise<NativeState['terminalStatus']> {
     const target = parse(nativeId, targetRunId); let next: string | undefined;
     const cursors = new Set<string>();
-    for (let page = 0; page < 10; page++) {
+    // Keep background reconciliation bounded to ten pages. An explicit selection can be much older.
+    // Stop fetching on timeout without assuming the selected turn completed.
+    const deadline = performance.now() + 5_000;
+    for (let page = 0; purpose === 'fork' ? performance.now() < deadline : page < 10; page++) {
       const turns = parse(z.object({ data: z.array(turn).max(100), nextCursor: cursor.nullable() }), await this.rpc.request('thread/turns/list', {
         threadId: binding.id, limit: 100, sortDirection: 'desc', itemsView: 'notLoaded', ...(next ? { cursor: next } : {}),
       }));
@@ -478,12 +515,12 @@ class CodexAdapter implements HarnessAdapter {
     return undefined;
   }
 
-  async state(input: Binding, targetRunId?: string): Promise<NativeState> {
+  async state(input: Binding, targetRunId?: string, purpose?: 'fork'): Promise<NativeState> {
     const binding = parse(bindingSchema, input);
     this.retain(binding.id);
     try {
       const verified = await this.load(binding);
-      const terminalStatus = targetRunId ? await this.terminalRun(binding, targetRunId) : undefined;
+      const terminalStatus = targetRunId ? await this.terminalRun(binding, targetRunId, purpose) : undefined;
       // Read the current run, queue and status after the target lookup. A later
       // native notification turn must not reuse an idle snapshot from before it.
       const turns = parse(z.object({ data: z.array(turn).max(100), nextCursor: cursor.nullable() }), await this.rpc.request('thread/turns/list', { threadId: binding.id, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' }));

@@ -70,6 +70,41 @@ async function peer(t: TestContext, override?: (request: Request, socket: WebSoc
 }
 async function until(predicate: () => boolean) { for (let tries = 0; tries < 100; tries++) { if (predicate()) return; await delay(20); } assert.fail('Expected protocol observation did not arrive'); }
 
+test('Codex forks through the requested turn, verifies ancestry and cutoff, and never falls back to start', async t => {
+  let childId = 'child', parentId = saved.id, last = 'turn3';
+  const p = await peer(t, request => {
+    if (request.method === 'thread/fork') return { ...nativeConfiguration(), reasoningEffort: 'high', thread: { id: childId, forkedFromId: parentId } };
+    if (request.method === 'thread/turns/list') return { data: [{ id: last, status: 'completed' }], nextCursor: null };
+  });
+  const bindings: Binding[] = [];
+  const fork = () => p.adapter.fork!({ ...saved, configuration: { ...saved.configuration, reasoningEffort: 'high' } }, 'turn3', 'Fork', value => bindings.push(value));
+  assert.equal((await fork()).id, 'child');
+  assert.deepEqual(p.calls.find(entry => entry.method === 'thread/fork')?.params, {
+    threadId: saved.id, lastTurnId: 'turn3', excludeTurns: true, ephemeral: false, cwd: saved.cwd,
+    model: 'model-a', permissions: 'workspace', approvalPolicy: 'never', config: { model_reasoning_effort: 'high' },
+  });
+  last = 'turn4'; await assert.rejects(fork(), { code: 'fork_identity_mismatch' });
+  last = 'turn3'; parentId = 'other'; await assert.rejects(fork(), { code: 'fork_identity_mismatch' });
+  parentId = saved.id; childId = saved.id; await assert.rejects(fork(), { code: 'fork_identity_mismatch' });
+  assert.deepEqual(bindings.map(binding => binding.id), ['child']);
+  assert.equal(p.calls.some(call => call.method === 'thread/start' || call.method === 'turn/start'), false);
+});
+
+test('Codex keeps the fork binding but refuses to dispatch with a different native approval policy', async t => {
+  const p = await peer(t, request => {
+    if (request.method === 'thread/fork' || request.method === 'thread/resume')
+      return { ...nativeConfiguration(), approvalPolicy: 'never', thread: { id: 'child', forkedFromId: created.id } };
+    if (request.method === 'thread/turns/list') return { data: [{ id: 'turn3', status: 'completed' }], nextCursor: null };
+    if (request.method === 'thread/read') return { thread: { id: 'child', status: { type: 'idle' } } };
+  });
+  const bound: Binding[] = [];
+  await assert.rejects(p.adapter.fork!(created, 'turn3', 'Fork', value => bound.push(value)), { code: 'codex_configuration_mismatch' });
+  assert.equal(bound[0]?.id, 'child');
+  assert.equal(bound[0]?.details.approvalPolicy, 'on-request');
+  assert.equal((await p.adapter.submit(bound[0]!, { id: crypto.randomUUID(), text: 'unsafe' })).outcome, 'rejected');
+  assert.equal(p.calls.some(call => call.method === 'turn/start' || call.method === 'thread/name/set'), false);
+});
+
 test('Codex web history and live notifications preserve completion evidence and unknown states', async t => {
   const p = await peer(t, request => {
     if (request.method === 'thread/items/list') return { data: [
@@ -426,6 +461,19 @@ test('Codex target proof requires an exact terminal record and remains bounded w
   unfinished = false; pages = 0;
   const missing = await p.adapter.state(saved, 'missing-run');
   assert.equal(missing.status, 'idle'); assert.equal(missing.terminalRunId, undefined); assert.equal(pages, 10);
+});
+
+test('an explicit fork can prove a selected turn beyond the background reconciliation window', async t => {
+  const p = await peer(t, request => {
+    if (request.method !== 'thread/turns/list') return undefined;
+    const offset = Number(request.params.cursor ?? 0);
+    const data = Array.from({ length: Number(request.params.limit) }, (_, i) => ({ id: 'run-' + (offset + i), status: 'completed' }));
+    return { data, nextCursor: offset < 1000 ? String(offset + data.length) : null };
+  });
+  const state = await p.adapter.state(saved, 'run-1001', 'fork');
+  assert.equal(state.terminalRunId, 'run-1001');
+  assert.equal(state.terminalStatus, 'completed');
+  assert.equal(state.runId, 'run-0');
 });
 
 test('Watch streams stable live items, refuses requests it cannot answer, reports unavailability and releases without cancelling', async t => {

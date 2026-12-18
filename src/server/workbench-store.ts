@@ -13,6 +13,7 @@ import type { Binding, Configuration, HarnessId, NativeItem, NativeState, Receip
 
 export type Readiness = 'preparing' | 'ready' | 'blocked';
 export type Conversation = {
+  fork?: { sourceId: string; runId: string };
   nativePreparationId?: string;
   id: string; harnessId: HarnessId; workspaceId: string; cwd: string; title: string;
   configuration: Configuration; binding: Binding | null; readiness: Readiness;
@@ -66,7 +67,8 @@ export interface WorkbenchStore {
   resources: ReturnType<typeof createResourceStore>;
   reservePreparation(workspaceId: string, cwd: string, id: string, expectedId?: string): { preparationId: string; nativeId: string };
   completePreparation(id: string): void;
-  createConversation(input: CreateConversation): { conversation: Conversation; created: boolean };
+  createConversation(input: CreateConversation, fork?: Conversation['fork']): { conversation: Conversation; created: boolean };
+  hasForks(id: string): boolean;
   abandonFirstSend(id: string, operationId: string): void;
   /**
    * Record a native session an automation created as a ready conversation (ADR 0021). It runs with the configuration
@@ -240,6 +242,7 @@ function bindingJson(value: Binding): string {
 }
 function conversationFromRow(row: Row): Conversation {
   return {
+    ...(row.fork_source == null ? {} : { fork: { sourceId: String(row.fork_source), runId: String(row.fork_run) } }),
     ...(row.native_preparation_id == null ? {} : { nativePreparationId: String(row.native_preparation_id) }),
     id: String(row.id), harnessId: parse(z.enum(['codex', 'dsh']), row.harness_id, 'corrupt_workbench_data'),
     workspaceId: String(row.workspace_id), cwd: String(row.cwd), title: String(row.title), archived: row.archived === 1,
@@ -376,9 +379,14 @@ export function createWorkbenchStore(db: DatabaseSync, options: { now?: () => nu
       });
     },
     completePreparation(id) { parse(uuid,id); storage(() => db.prepare('UPDATE workbench_conversations SET native_preparation_id=NULL WHERE id=?').run(id)); },
-    createConversation(value) {
+    hasForks(id) {
+      return !!db.prepare('SELECT 1 FROM workbench_conversations WHERE fork_source=? LIMIT 1').get(parse(uuid,id));
+    },
+    createConversation(value, fork) {
       const input = parse(createConversationSchema.extend({ automationId: z.string().min(1).max(240).optional() }), value);
+      if (fork) parse(z.object({ sourceId: uuid, runId: identifier }).strict(), fork);
       const creationDigest = digest([input.harnessId, input.workspaceId, input.cwd, input.configuration.modelId, input.configuration.permissionId,
+        ...(fork ? ['fork', fork.sourceId, fork.runId] : []),
         ...(input.configuration.reasoningEffort === undefined ? [] : [input.configuration.reasoningEffort]), ...(input.preparationId ? ['prepared', input.preparationId] : []),
         // Appended only when chosen, so digests of conversations created before presets stay the same (ADR 0017).
         ...(input.configuration.agentPreset === undefined ? [] : ['preset', input.configuration.agentPreset]), ...(input.automationId ? ['automation', input.automationId] : [])]);
@@ -401,9 +409,27 @@ export function createWorkbenchStore(db: DatabaseSync, options: { now?: () => nu
           db.prepare('UPDATE workbench_draft_preparations SET claimed_by=? WHERE workspace_id=?').run(input.id,input.workspaceId);
         }
         const initial: NativeState = { status: 'unknown', pendingInputs: 0, configurationVerified: false };
+        let title = input.title ?? '新对话';
+        let ordinal: number | null = null;
+        if (fork) {
+          const source = requireConversation(fork.sourceId);
+          if (source.archived || !source.binding || source.workspaceId !== input.workspaceId || source.cwd !== input.cwd ||
+            source.harnessId !== input.harnessId || db.prepare('SELECT 1 FROM workbench_deletions WHERE id=?').get(source.id))
+            throw new StoreError('fork_source_unavailable', 409);
+          ordinal = Number(db.prepare('SELECT COALESCE(MAX(fork_number),0) AS n FROM workbench_conversations WHERE fork_source=?').get(source.id)!.n);
+          const titles = new Set(db.prepare('SELECT title FROM workbench_conversations WHERE workspace_id=? AND title LIKE ?')
+            .all(source.workspaceId, '% · 分叉 %').map(row => String(row.title)));
+          const base = Array.from(source.title.replace(/ · 分叉 [0-9]+$/u, ''));
+          do {
+            const suffix = ' · 分叉 ' + (++ordinal);
+            while (Buffer.byteLength(base.join('') + suffix) > 200) base.pop();
+            title = base.join('').trimEnd() + suffix;
+          } while (titles.has(title));
+        }
         db.prepare(`INSERT INTO workbench_conversations(id,harness_id,workspace_id,cwd,title,configuration_json,creation_digest,
-          readiness,state_json,created_at,automation_id) VALUES(?,?,?,?,?,?,?,'preparing',?,?,?)`).run(input.id, input.harnessId, input.workspaceId,
-          input.cwd, input.title ?? '新对话', JSON.stringify(input.configuration), creationDigest, JSON.stringify(initial), now(), input.automationId ?? null);
+          readiness,state_json,created_at,automation_id,fork_source,fork_run,fork_number) VALUES(?,?,?,?,?,?,?,'preparing',?,?,?,?,?,?)`).run(input.id, input.harnessId, input.workspaceId,
+          input.cwd, title, JSON.stringify(input.configuration), creationDigest, JSON.stringify(initial), now(), input.automationId ?? null,
+          fork?.sourceId ?? null, fork?.runId ?? null, ordinal);
         db.prepare('UPDATE workbench_conversations SET last_activity_at=created_at WHERE id=?').run(input.id);
         if (nativePreparationId) db.prepare('UPDATE workbench_conversations SET native_preparation_id=? WHERE id=?').run(nativePreparationId,input.id);
         changed(input.id);

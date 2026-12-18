@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { ServerResponse } from 'node:http';
 import { z } from 'zod';
-import { attentionSchema, conversationManagementSchema, conversationSearchSchema, createConversationSchema, enqueueOperationSchema, historyCursorSchema, historyPageSchema, identifierSchema, queueCommandSchema, storageSchema, workbenchConfigurationSchema,
+import { attentionSchema, conversationManagementSchema, conversationSearchSchema, createConversationSchema, enqueueOperationSchema, forkConversationSchema, historyCursorSchema, historyPageSchema, identifierSchema, queueCommandSchema, storageSchema, workbenchConfigurationSchema,
   subagentHistorySchema, subagentIdSchema, subagentListSchema, subagentStopResponseSchema, answerRequestSchema, requestAnswerResponseSchema, requestIdSchema, conversationResponseSchema,
   workspaceAddSchema, workspaceBrowseSchema, workspaceDirectoryListSchema, workspaceIdSchema, workspaceManagementSchema } from '../shared/workbench.ts';
 import type { Conversation as ConversationView, ConversationState, LiveEvent, WorkbenchOperation, WorkbenchSnapshot } from '../shared/workbench.ts';
@@ -40,6 +40,7 @@ function parse<T>(schema: z.ZodType<T>, value: unknown): T {
 }
 function conversationView(value: Conversation, unread: boolean, plan: ConversationView['plan']): ConversationView {
   return { id: value.id, title: value.title, harnessId: value.harnessId, workspaceId: value.workspaceId, archived: value.archived,
+    ...(value.fork ? { fork: value.fork } : {}),
     configuration: value.configuration, readiness: value.readiness, state: value.state, error: value.error, createdAt: value.createdAt,
     ...(value.abandonedFirstOperationId ? { abandonedFirstOperationId: value.abandonedFirstOperationId } : {}),
     ...(value.subagents ? { subagents: value.subagents } : {}), ...(plan ? { plan } : {}), ...(value.automationId ? { automationId: value.automationId } : {}), unread };
@@ -357,6 +358,13 @@ export function createWorkbenchHttp(workbench: Workbench, input: Partial<z.input
         const input = parse(z.object({ active: z.boolean() }).strict(), request.body);
         const conversation = await workbench.setPlan(id, input.active);
         return json(reply, conversationResponseSchema.parse({ conversation: conversationView(conversation, workbench.unread([conversation]).has(conversation.id), workbench.planOf(conversation)) }));
+      });
+      privateApp.post('/conversations/:id/fork', { bodyLimit: 4096 }, async (request, reply) => {
+        parse(noQuery, request.query);
+        const { id } = parse(uuidParams, request.params);
+        const input = parse(forkConversationSchema, request.body);
+        const conversation = await workbench.fork(id, input.runId, input.id);
+        return json(reply, conversationResponseSchema.parse({ conversation: view(conversation) }));
       });
       privateApp.post('/conversations/:id/delete', { bodyLimit: 4096 }, async (request, reply) => {
         parse(noQuery, request.query);
