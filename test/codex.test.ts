@@ -48,7 +48,7 @@ async function peer(t: TestContext, override?: (request: Request, socket: WebSoc
           case 'thread/turns/list': case 'thread/queue/list': result = { data: [], nextCursor: null }; break;
           case 'thread/items/list': result = { data: [], nextCursor: null }; break;
           case 'thread/unsubscribe': result = { status: 'unsubscribed' }; break;
-          case 'thread/name/set': result = {}; break;
+          case 'thread/name/set': case 'thread/settings/update': result = {}; break;
           case 'turn/start': result = { turn: { id: 'run-1', status: 'inProgress' } }; break;
           case 'turn/interrupt': result = {}; break;
           default: socket.send(JSON.stringify({ id: data.id, error: { code: -32601, message: 'Synthetic unsupported method' } })); return;
@@ -105,7 +105,7 @@ for (const status of ['interrupted', 'failed'] as const) test(`Codex preserves t
   const p = await peer(t, request => {
     const child = request.params.threadId === 'child';
     if (request.method === 'thread/fork' || child && request.method === 'thread/resume')
-      return { ...nativeConfiguration(), thread: { id: 'child', forkedFromId: saved.id, status: { type: 'idle' } } };
+      return { ...nativeConfiguration(), approvalPolicy: 'on-request', thread: { id: 'child', forkedFromId: saved.id, status: { type: 'idle' } } };
     if (request.method === 'thread/read' && child) return { thread: { id: 'child', status: { type: 'idle' } } };
     if (request.method === 'thread/turns/list') {
       const turns = child ? [{ id: 'cut', status: copied }] : [{ id: 'later', status: 'completed' }, { id: 'cut', status }];
@@ -145,7 +145,7 @@ test('Codex rejects a child with queued input or pending approvals before bindin
 test('Codex forks through the requested turn, verifies ancestry and cutoff, and never falls back to start', async t => {
   let childId = 'child', parentId = saved.id, last = 'turn3';
   const p = await peer(t, request => {
-    if (request.method === 'thread/fork') return { ...nativeConfiguration(), reasoningEffort: 'high', thread: { id: childId, forkedFromId: parentId } };
+    if (request.method === 'thread/fork') return { ...nativeConfiguration(), approvalPolicy: 'on-request', reasoningEffort: 'high', thread: { id: childId, forkedFromId: parentId } };
     if (request.method === 'thread/turns/list') return { data: [{ id: last, status: 'completed' }], nextCursor: null };
   });
   const bindings: Binding[] = [];
@@ -153,13 +153,47 @@ test('Codex forks through the requested turn, verifies ancestry and cutoff, and 
   assert.equal((await fork()).id, 'child');
   assert.deepEqual(p.calls.find(entry => entry.method === 'thread/fork')?.params, {
     threadId: saved.id, lastTurnId: 'turn3', excludeTurns: true, ephemeral: false, cwd: saved.cwd,
-    model: 'model-a', permissions: 'workspace', approvalPolicy: 'never', config: { model_reasoning_effort: 'high' },
+    model: 'model-a', permissions: 'workspace', approvalPolicy: 'on-request', config: { model_reasoning_effort: 'high' },
   });
   last = 'turn4'; await assert.rejects(fork(), { code: 'fork_identity_mismatch' });
   last = 'turn3'; parentId = 'other'; await assert.rejects(fork(), { code: 'fork_identity_mismatch' });
   parentId = saved.id; childId = saved.id; await assert.rejects(fork(), { code: 'fork_identity_mismatch' });
   assert.deepEqual(bindings.map(binding => binding.id), ['child']);
   assert.equal(p.calls.some(call => call.method === 'thread/start' || call.method === 'turn/start'), false);
+});
+
+for (const [permissionId, approvalPolicy] of [[':read-only', 'on-request'], [':danger-full-access', 'never']] as const)
+test('Codex persists the fork selection before first resume and verifies every Plan turn with ' + permissionId, async t => {
+  const configuration = { modelId: 'model-b', reasoningEffort: 'high', permissionId };
+  const thread = { id: 'child', forkedFromId: created.id, status: { type: 'idle' } };
+  const selected = { thread, cwd: created.cwd, model: 'model-b', reasoningEffort: 'high', activePermissionProfile: { id: permissionId }, approvalPolicy };
+  let persisted = false;
+  let drift = {};
+  const p = await peer(t, request => {
+    if (request.method === 'thread/fork') return selected;
+    if (request.method === 'thread/turns/list') return { data: [{ id: 'cut', status: 'completed' }], nextCursor: null };
+    if (request.method === 'thread/settings/update') { persisted = true; return {}; }
+    if (request.method === 'thread/read') return { thread };
+    if (request.method === 'thread/resume') return persisted ? { ...selected, ...drift } : { ...nativeConfiguration(), thread };
+  });
+  const child = await p.adapter.fork!(created, 'cut', 'Fork', () => {}, { configuration, status: 'completed', plan: true });
+  const settings = { model: 'model-b', permissions: permissionId, approvalPolicy };
+  assert.deepEqual(p.calls.find(call => call.method === 'thread/fork')?.params, { ...settings, threadId: created.id,
+    lastTurnId: 'cut', cwd: created.cwd, config: { model_reasoning_effort: 'high' }, excludeTurns: true, ephemeral: false });
+  assert.deepEqual(p.calls.find(call => call.method === 'thread/settings/update')?.params, { ...settings, threadId: thread.id, effort: 'high' });
+  assert.ok(p.calls.findIndex(c => c.method === 'thread/settings/update') < p.calls.findIndex(c => c.method === 'thread/unsubscribe'));
+  assert.equal(p.calls.some(call => call.method === 'turn/start'), false);
+  const send = () => p.adapter.submit(child, { id: crypto.randomUUID(), text: 'Synthetic', plan: true });
+  assert.equal((await send()).outcome, 'accepted');
+  const turn = p.calls.find(call => call.method === 'turn/start')!.params;
+  assert.deepEqual([turn.threadId, turn.model, turn.effort, turn.permissions, turn.approvalPolicy], ['child', 'model-b', 'high', permissionId, approvalPolicy]);
+  assert.deepEqual(turn.collaborationMode, { mode: 'plan', settings: { model: 'model-b', reasoning_effort: 'high', developer_instructions: null } });
+  for (drift of [{ model: 'model-a' }, { reasoningEffort: null }, { reasoningEffort: 'low' },
+    { activePermissionProfile: { id: 'workspace' } }, { approvalPolicy: approvalPolicy === 'never' ? 'on-request' : 'never' }]) {
+    assert.equal((await send()).outcome, 'rejected');
+  }
+  assert.equal(p.calls.filter(call => call.method === 'thread/settings/update').length, 1);
+  assert.equal(p.calls.filter(call => call.method === 'turn/start').length, 1);
 });
 
 test('Codex keeps the fork binding but refuses to dispatch with a different native approval policy', async t => {

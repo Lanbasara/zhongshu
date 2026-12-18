@@ -199,6 +199,67 @@ test('a fork is a private, idempotent conversation with history but no new deliv
   assert.deepEqual(f.submissions, []);
 });
 
+test('fork checks the live catalog for inherited and custom settings and isolates the Plan choice at selection time', async t => {
+  const f = await fixture(t, {}, false, 'codex');
+  Object.assign(f.adapter, { planMode: 'per-turn' });
+  const source = f.seed(), id = randomUUID(), runId = 'turn1';
+  const path = '/conversations/' + source;
+  const child = '/conversations/' + id;
+  const selection = { modelId: 'alternate', reasoningEffort: 'high', permissionId: 'read-only' };
+  const post = (route: string, body: unknown) => f.request(route, { method: 'POST', body });
+  const fork = (options: object) => post(path + '/fork', { id, runId, plan: true, ...options });
+  const catalog = await f.adapter.catalog();
+  catalog.models.push({ id: 'alternate', label: 'Alternate', reasoningEfforts: [{ id: 'high', label: 'High' }] });
+  catalog.permissions.push({ id: 'read-only', label: 'Read', description: 'Synthetic' });
+  f.adapter.catalog = async () => catalog;
+  f.setState({ ...nativeState, runId, terminalRunId: runId, terminalStatus: 'completed' });
+  f.setHistory([{ id: 'plan', runId, text: 'Inherited proposal', kind: 'assistant', status: 'completed', plan: true }]);
+  let calls = 0;
+  f.adapter.fork = async (parent, turn, _title, bind, options) => {
+    calls++;
+    assert.equal(turn, runId);
+    assert.deepEqual(options, { configuration: selection, status: 'completed', plan: true });
+    const binding = { ...parent, configuration: options!.configuration, id: 'native-child' };
+    bind(binding);
+    return binding;
+  };
+  for (const field of [{ harnessId: 'dsh' }, { workspaceId: 'elsewhere' }, { agentPreset: 'ptc' }, { approvalPolicy: 'never' }]) {
+    assert.equal((await fork(field)).status, 400);
+    assert.equal((await fork({ selection: { ...selection, ...field } })).status, 400);
+  }
+  for (const override of [{ modelId: 'missing' }, { permissionId: ':danger-full-access' }, { reasoningEffort: 'low' }, { reasoningEffort: undefined }])
+    assert.equal((await fork({ selection: { ...selection, ...override } })).body.error, 'configuration_unavailable');
+  catalog.available = false;
+  assert.equal((await fork({})).body.error, 'configuration_unavailable');
+  assert.equal((await fork({ selection })).body.error, 'configuration_unavailable');
+  assert.equal(calls, 0);
+  assert.equal(f.store.getConversation(id), null);
+  catalog.available = true;
+  // The source switched Plan off while the fork dialog was open.
+  assert.equal((await post(path + '/plan', { active: true })).status, 200);
+  assert.equal((await post(path + '/plan', { active: false })).status, 200);
+  assert.equal((await fork({ selection })).status, 200);
+  const snapshot = snapshotSchema.parse((await f.request(child)).body);
+  assert.deepEqual(snapshot.conversation.configuration, selection);
+  assert.equal(snapshot.conversation.plan?.active, true);
+  assert.equal(snapshot.history.items[0]?.plan, true);
+  assert.equal(snapshot.planReady, undefined);
+  assert.equal((await fork({ selection, plan: false })).body.error, 'conversation_id_conflict');
+  assert.equal((await fork({ selection: { ...selection, permissionId: configuration.permissionId } })).body.error, 'conversation_id_conflict');
+  assert.equal(calls, 1);
+  assert.deepEqual(f.submissions, []);
+  const sent: unknown[] = [];
+  f.adapter.submit = async (binding, operation) => {
+    sent.push([binding.configuration, !!operation.plan]);
+    return { outcome: 'accepted', runId: 'next' };
+  };
+  for (const route of [child, path]) {
+    assert.equal((await post(route + '/operations', { id: randomUUID(), type: 'message', payload: { text: 'Continue' } })).status, 202);
+    await eventually(() => sent.length === (route === child ? 1 : 2));
+  }
+  assert.deepEqual(sent, [[selection, true], [configuration, false]]);
+});
+
 test('header and turn forks keep the selected cutoff when the waiting fourth turn ends during creation', async t => {
   const f = await fixture(t, {}, false, 'codex');
   const source = f.seed(), path = '/conversations/' + source;

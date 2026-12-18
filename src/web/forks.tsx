@@ -146,7 +146,10 @@ function ForkDialog({choice,catalogs,close,create}:{choice:Source;catalogs:Props
   const [permissionId,setPermission] = useState(source.configuration.permissionId);
   const model = catalog?.models.find(row => row.id === modelId);
   const permission = catalog?.permissions.find(row => row.id === permissionId);
-  const valid = !!model && !!permission && (!model.reasoningEfforts?.length || model.reasoningEfforts.some(row => row.id === effort));
+  const preset = source.configuration.agentPreset;
+  const presetAvailable = !preset || catalog?.presets?.some(row => row.id === preset && row.available);
+  const valid = !!model && !!permission && presetAvailable &&
+    (model.reasoningEfforts?.length ? model.reasoningEfforts.some(row => row.id === effort) : effort === undefined);
   return <dialog ref={dialog} className="create-dialog manage-dialog" onCancel={close} aria-label="自定义分叉">
     <form onSubmit={e => {e.preventDefault(); if (valid) create({modelId,permissionId,reasoningEffort:effort});}}>
       <header><h2>自定义分叉</h2><Button type="button" variant="quiet" onClick={close}>取消</Button></header>
@@ -154,7 +157,7 @@ function ForkDialog({choice,catalogs,close,create}:{choice:Source;catalogs:Props
       <p>{source.harnessId === 'codex' ? 'Codex' : 'DSH · '+(source.configuration.agentPreset === 'ptc' ? 'PTC' : '标准')} · Plan {choice.plan ? '已开启' : '已关闭'}</p>
       <label>模型<select value={modelId} onChange={e => {
         const next = catalog?.models.find(row => row.id === e.target.value);
-        setModel(e.target.value); setEffort(next?.reasoningEfforts?.some(row => row.id === effort) ? effort : next?.defaultReasoningEffort ?? next?.reasoningEfforts?.[0]?.id);
+        setModel(e.target.value); setEffort(next?.reasoningEfforts?.some(row => row.id === effort) ? effort : next?.defaultReasoningEffort);
       }}>{!model && <option value={modelId}>当前模型不可用</option>}{catalog?.models.map(row => <option key={row.id} value={row.id}>{row.label}</option>)}</select></label>
       {!!model?.reasoningEfforts?.length && <label>思考深度<select value={effort ?? ''} onChange={e => setEffort(e.target.value)}>
         {!model.reasoningEfforts.some(row => row.id === effort) && <option value="">请选择深度</option>}
@@ -164,7 +167,7 @@ function ForkDialog({choice,catalogs,close,create}:{choice:Source;catalogs:Props
         {catalog?.permissions.map(row => <option key={row.id} value={row.id}>{row.label}</option>)}</select></label>
       <p className="quiet">{permission?.description}</p>
       <p>只继承至所选轮末。共用当前工作区文件，同时写入可能冲突。</p>
-      {!valid && <p role="alert">请先选择当前可用的配置。</p>}
+      {!valid && <p role="alert">{presetAvailable ? '请先选择当前可用的配置。' : '原对话的 Agent 预设不可用，暂时无法分叉。'}</p>}
       <Button type="submit" variant="primary" disabled={!valid}>创建分叉</Button>
     </form>
   </dialog>;

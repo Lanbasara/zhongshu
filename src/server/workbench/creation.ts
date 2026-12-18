@@ -175,14 +175,14 @@ export class Creation {
       const inheritPlan = plan ?? (adapter.planMode === 'native' ? !!source.state.plan?.active : !!source.planMode);
       const preset = source.configuration.agentPreset;
       const configuration = selection ? { ...selection, ...(preset ? {agentPreset:preset} : {}) } : source.configuration;
-      if (selection) {
-        const catalog = await adapter.catalog().catch(() => { throw new StoreError('configuration_unavailable',409); });
-        const model = catalog.models.find(value => value.id === selection.modelId);
-        if (!catalog.available || !model || !catalog.permissions.some(value => value.id === selection.permissionId) ||
-          ((selection.reasoningEffort !== undefined || model.reasoningEfforts?.length) && !model.reasoningEfforts?.some(e => e.id === selection.reasoningEffort)) ||
-          (preset && !catalog.presets?.some(value => value.id === preset && value.available)))
-          throw new StoreError('configuration_unavailable',409);
-      }
+      // Even a one-click fork is a new native session. Check the live catalog before reserving it.
+      const catalog = await adapter.catalog().catch(() => { throw new StoreError('configuration_unavailable', 409); });
+      const choice = selection ? configuration : adapter.normalizeConfiguration?.(configuration) ?? configuration;
+      const model = catalog.models.find(value => value.id === choice.modelId);
+      if (catalog.id !== harnessId || !catalog.available || !model || !catalog.permissions.some(value => value.id === choice.permissionId) ||
+        (model.reasoningEfforts?.length ? !model.reasoningEfforts.some(e => e.id === choice.reasoningEffort) : choice.reasoningEffort !== undefined) ||
+        (preset !== undefined && !catalog.presets?.some(value => value.id === preset && value.available)))
+        throw new StoreError('configuration_unavailable', 409);
       // A displayed message or a marker from another conversation is not evidence of a completed turn.
       const state = await adapter.state(source.binding, runId, 'fork');
       this.tasks.assertOpen();

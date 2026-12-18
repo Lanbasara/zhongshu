@@ -59,6 +59,7 @@ function reason(error: unknown): string {
 function matches(binding: Binding, native: z.infer<typeof configuredThread>, workspaceToolsProfile?: string): boolean {
   return native.thread.id === binding.id && native.cwd === binding.cwd && native.model === binding.configuration.modelId
     && (native.activePermissionProfile?.id === binding.configuration.permissionId
+        && !(binding.details.inheritedRunId && binding.configuration.permissionId === ':workspace' && workspaceToolsProfile)
       || (binding.configuration.permissionId === ':workspace' && !!workspaceToolsProfile && native.activePermissionProfile?.id === workspaceToolsProfile))
     && native.approvalPolicy === binding.details.approvalPolicy
     && (binding.configuration.reasoningEffort === undefined || native.reasoningEffort === binding.configuration.reasoningEffort);
@@ -470,14 +471,14 @@ class CodexAdapter implements HarnessAdapter {
   async fork(source: Binding, runId: string, title: string, onBound: (binding: Binding) => void, options?: Parameters<NonNullable<HarnessAdapter['fork']>>[4]): Promise<Binding> {
     const parent = parse(bindingSchema, source);
     const choice = options?.configuration ?? parent.configuration;
-    const approvalPolicy = choice.permissionId === parent.configuration.permissionId ? parent.details.approvalPolicy : approvalPolicyFor(choice.permissionId);
     return this.startThread({ cwd: parent.cwd, configuration: choice, title: parse(titleSchema, title) }, onBound,
-      { threadId: parent.id, lastTurnId: parse(nativeId, runId), approvalPolicy, status:options?.status ?? 'completed' });
+      { threadId: parent.id, lastTurnId: parse(nativeId, runId), status:options?.status ?? 'completed' });
   }
 
   private async startThread(selected: { cwd: string; configuration: Configuration; title?: string }, onBound: (binding: Binding) => void,
-    fork?: { threadId: string; lastTurnId: string; approvalPolicy: string; status: NativeState['terminalStatus'] }): Promise<Binding> {
-    const approvalPolicy = fork?.approvalPolicy ?? approvalPolicyFor(selected.configuration.permissionId);
+    fork?: { threadId: string; lastTurnId: string; status: NativeState['terminalStatus'] }): Promise<Binding> {
+    // A fork is a new conversation under ADR 0016, even when the parent predates that policy.
+    const approvalPolicy = approvalPolicyFor(selected.configuration.permissionId);
     const config = { ...this.workspaceToolConfig(selected.configuration.permissionId),
       ...(selected.configuration.reasoningEffort ? { model_reasoning_effort: selected.configuration.reasoningEffort } : {}) };
     const params = { ...(Object.keys(config).length ? { config } : {}),
@@ -523,13 +524,13 @@ class CodexAdapter implements HarnessAdapter {
       if (!matches(binding, started, this.workspaceToolsProfile)) throw new HarnessError('codex_configuration_mismatch');
       // Naming the user's new conversation also materializes its native rollout before the first turn.
       if (selected.title) await this.rpc.request('thread/name/set', { threadId: binding.id, name: selected.title });
-      if (selected.configuration.permissionId === ':workspace' && this.workspaceToolsProfile) {
-        // Resuming with the managed networking override can reload an empty thread with host defaults.
-        // Persist the verified selection before releasing this new thread; later reads still detect drift.
-        if (started.activePermissionProfile?.id !== this.workspaceToolsProfile) throw new HarnessError('codex_configuration_mismatch');
+      if (fork || (selected.configuration.permissionId === ':workspace' && this.workspaceToolsProfile)) {
+        // The inherited last turn can carry the parent's configuration. Persist the verified selection
+        // before releasing this new thread. Never override an existing thread's settings on resume.
+        if (started.activePermissionProfile?.id !== params.permissions) throw new HarnessError('codex_configuration_mismatch');
         const effort = selected.configuration.reasoningEffort;
         parse(z.object({}).strict(), await this.rpc.request('thread/settings/update', {
-          threadId: binding.id, model: selected.configuration.modelId, permissions: this.workspaceToolsProfile,
+          threadId: binding.id, model: selected.configuration.modelId, permissions: params.permissions,
           approvalPolicy, ...(effort !== undefined ? { effort } : {}),
         }));
       }
