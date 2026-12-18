@@ -38,7 +38,7 @@ const repository = fileURLToPath(new URL('../../', import.meta.url));
 const cliSchema = z.object({
   command: z.enum(['serve', 'init', 'reset', 'inspect', 'inspect-deletions', 'reject-delete-next', 'complete', 'prove', 'seed', 'disconnect', 'reconnect', 'unknown-receipt', 'reject-next', 'fail-create', 'mismatch-next-create', 'repair', 'disable-skills', 'usage-full', 'usage-compact', 'usage-total-only',
     'spawn-subagents', 'complete-subagents', 'subagent-team', 'unknown-subagent-stop', 'append', 'tool-step', 'fail',
-    'turns','reject-fork','lose-fork','wait-for-approval','unverified-turn']),
+    'turns','reject-fork','lose-fork','wait-for-approval','unverified-turn','interrupt']),
   root: z.string().min(1).max(4096).refine(isAbsolute),
   port: z.coerce.number().int().min(1024).max(65535).default(4391),
   title: z.string().min(1).max(200).optional(),
@@ -219,13 +219,14 @@ async function main() {
               (value.ends ??= {})[runId] = 'completed';
             }
           }
-          if (input.command === 'fail') {
-            if (value.state.status !== 'running') throw new Error('fixture_must_be_running');
+          if (input.command === 'fail' || input.command === 'interrupt') {
+            if (!['running', 'waiting'].includes(value.state.status)) throw new Error('fixture_must_be_running');
             const runId = value.state.runId!;
             for (const item of value.items) if (item.kind === 'tool' && item.status === 'running' && item.runId === runId) item.status = 'failed';
-            // Like a real Host, a failed run reports its own terminal result.
-            value.state = { ...idle(), status: 'failed', runId, terminalRunId: runId, terminalStatus: 'failed' };
-            (value.ends ??= {})[runId] = 'failed';
+            const status = input.command === 'interrupt' ? 'interrupted' : 'failed';
+            value.state = { ...idle(), status, runId, terminalRunId: runId, terminalStatus: status };
+            (value.ends ??= {})[runId] = status;
+            if (status === 'interrupted') value.items.push({ id: 'interrupt:' + runId, kind: 'notice', runId, status: 'failed', text: '原生运行中断。' });
           }
           if (input.command === 'complete') {
             if (!['waiting','running'].includes(value.state.status)) throw new Error('fixture_must_be_running');
@@ -348,7 +349,8 @@ async function main() {
       async forkPoints(source, ids) {
         const original = checked(source);
         const open = ['running', 'waiting', 'unknown'].includes(original.state.status) ? original.state.runId : undefined;
-        const latestRunId = original.items.findLast(item => item.runId && item.runId !== open && original.ends?.[item.runId])?.runId;
+        const latestRunId = original.state.status === 'unknown' ? undefined
+          : original.items.findLast(item => item.runId && item.runId !== open && original.ends?.[item.runId])?.runId;
         return {latestRunId,points:[...new Set([...ids,latestRunId])].flatMap(runId => {
           const status = runId && runId !== open && original.ends?.[runId];
           return runId && status ? [{runId,status}] : [];
@@ -387,7 +389,14 @@ async function main() {
       },
       async stop(binding, runId) {
         checked(binding);
-        change(binding.id, value => { if (value.state.runId !== runId) throw new Error('fixture_wrong_stop_target'); value.stopCalls++; prove(value); (value.ends ??= {})[runId] = 'interrupted'; value.state = { ...idle(), status: 'interrupted', runId }; });
+        change(binding.id, value => {
+          if (value.state.runId !== runId) throw new Error('fixture_wrong_stop_target');
+          value.stopCalls++; prove(value);
+          for (const item of value.items) if (item.kind === 'tool' && item.status === 'running' && item.runId === runId) item.status = 'failed';
+          value.items.push({ id: 'stop:' + runId, kind: 'notice', runId, status: 'failed', text: '本轮已停止。' });
+          (value.ends ??= {})[runId] = 'interrupted';
+          value.state = { ...idle(), status: 'interrupted', runId };
+        });
         return { outcome: 'accepted', runId };
       },
       async delete(binding) {

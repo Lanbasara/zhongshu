@@ -86,6 +86,47 @@ test('Codex discovers the previous closed turn and selected earlier turns withou
     Array(3).fill('thread/turns/list'));
 });
 
+test('Codex unknown outcomes block the shortcut but leave exact earlier turns selectable', async t => {
+  const p = await peer(t, request => {
+    if (request.method === 'thread/turns/list') return request.params.cursor
+      ? { data: [{ id: 'earlier', status: 'completed' }], nextCursor: null }
+      : { data: [{ id: 'last', status: 'future-status' }], nextCursor: 'before-last' };
+  });
+  assert.deepEqual(await p.adapter.forkPoints!(saved, ['earlier', 'last']),
+    { latestRunId: undefined, points: [{ runId: 'earlier', status: 'completed' }] });
+  assert.equal((await p.adapter.state(saved, 'last', 'fork')).terminalRunId, undefined);
+  const state = await p.adapter.state(saved, 'earlier', 'fork');
+  assert.deepEqual([state.status, state.configurationVerified, state.terminalRunId, state.terminalStatus],
+    ['unknown', true, 'earlier', 'completed']);
+});
+
+for (const status of ['interrupted', 'failed'] as const) test(`Codex preserves the ${status} cut without replay, then accepts a new turn`, async t => {
+  let copied: string = status;
+  const p = await peer(t, request => {
+    const child = request.params.threadId === 'child';
+    if (request.method === 'thread/fork' || child && request.method === 'thread/resume')
+      return { ...nativeConfiguration(), thread: { id: 'child', forkedFromId: saved.id, status: { type: 'idle' } } };
+    if (request.method === 'thread/read' && child) return { thread: { id: 'child', status: { type: 'idle' } } };
+    if (request.method === 'thread/turns/list') {
+      const turns = child ? [{ id: 'cut', status: copied }] : [{ id: 'later', status: 'completed' }, { id: 'cut', status }];
+      return { data: turns.slice(0, Number(request.params.limit)), nextCursor: null };
+    }
+  });
+  assert.equal((await p.adapter.state(saved, 'cut', 'fork')).terminalStatus, status);
+  const fork = (bind: (value: Binding) => void) => p.adapter.fork!(saved, 'cut', 'Fork', bind,
+    { configuration: saved.configuration, plan: false, status });
+  copied = 'completed';
+  await assert.rejects(fork(() => assert.fail('changed outcome')), { code: 'fork_identity_mismatch' });
+  copied = status;
+  const child = await fork(() => {});
+  const current = await p.adapter.state(child, 'cut');
+  assert.deepEqual([current.status, current.terminalStatus, current.runId], ['idle', status, 'cut']);
+  assert.equal(p.calls.some(call => call.method === 'thread/start' || call.method.startsWith('turn/')), false);
+  assert.equal((await p.adapter.submit(child, { id: crypto.randomUUID(), text: 'new input' })).outcome, 'accepted');
+  assert.deepEqual(p.calls.filter(call => call.method === 'turn/start').map(call => call.params.threadId), ['child']);
+  assert.deepEqual(p.calls.filter(call => call.method === 'thread/fork').map(call => call.params.lastTurnId), ['cut', 'cut']);
+});
+
 test('Codex rejects a child with queued input or pending approvals before binding', async t => {
   let queued = true;
   const p = await peer(t, request => {

@@ -98,6 +98,36 @@ test('permanent E04 controls reject once, preserve native state and reach real H
     }
   });
 
+  await t.test('unknown fixture turns keep explicit older cuts without header fallback or replay', async () => {
+    for (const [harness, command, status] of [['codex', 'interrupt', 'interrupted'], ['dsh', 'fail', 'failed']] as const) {
+      const { id, title } = await create(harness);
+      const path = '/conversations/' + id;
+      const send = async (target: string) => {
+        assert.equal((await post('/conversations/' + target + '/operations', message())).status, 202);
+        await until(async () => (await snapshot(target)).conversation.state.status === 'running');
+        return (await snapshot(target)).conversation.state.runId;
+      };
+      const cut = await send(id);
+      control(command, title);
+      await until(async () => (await snapshot(id)).conversation.state.status === status);
+      const later = await send(id);
+      control('unverified-turn', title);
+      await until(async () => (await snapshot(id)).conversation.state.status === 'unknown');
+      assert.deepEqual(await (await post(path + '/fork-points', { runIds: [cut, later] })).json(), { points: [{ runId: cut, status }] });
+      const fork = (runId: string) => post(path + '/fork', { id: randomUUID(), runId });
+      assert.equal((await (await fork(later)).json()).error, 'fork_turn_unavailable');
+      control('reject-fork', title);
+      assert.equal((await (await fork(cut)).json()).error, 'fork_rejected');
+      const branch = (await (await fork(cut)).json()).conversation;
+      assert.equal(branch.state.status, 'idle');
+      const copy = await snapshot(branch.id);
+      assert.deepEqual(copy.operations, []);
+      assert.deepEqual([...new Set(copy.history.items.map((item: {runId: string}) => item.runId))], [cut]);
+      assert.notEqual(await send(branch.id), cut);
+      assert.equal((await snapshot(id)).conversation.state.status, 'unknown');
+    }
+  });
+
   await t.test('fixture deletion removes native content, preserves files and supports a rejected-attempt retry', async () => {
     for (const harness of ['codex', 'dsh']) {
       const { id, title } = await create(harness);

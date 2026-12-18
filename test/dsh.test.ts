@@ -284,6 +284,10 @@ test('DSH fork points require exact durable closers and can precede a long open 
     const child = await adapter.fork!(source, target, 'branch', () => {}, { configuration: source.configuration, plan: false, status });
     assert.equal((await adapter.state(child)).status, 'idle');
     assert.equal(fixture.sessions.get(child.id)!.turn, 3);
+    assert.equal(child.details.endReason, kind);
+    assert.equal((await adapter.submit(child, { id: randomUUID(), text: 'branch only' })).outcome, 'accepted');
+    assert.equal(fixture.sessions.get(child.id)!.turn, 4);
+    assert.equal(native.events.some(event => event.type === 'turn/end' && event.data.turn === 4), false);
   }
   const count = fixture.calls.length;
   end.data.reason = { kind: 'unknown' };
@@ -310,6 +314,9 @@ test('DSH fork points share pages across older turns and cannot promote unknown 
   assert.equal(result.latestRunId, undefined);
   assert.deepEqual(result.points.map(point => point.runId).reverse(), ids.slice(0, -1));
   assert.ok(fixture.calls.filter(call => call.method === 'session/page').length <= 4);
+  const state = await adapter.state(source, ids.at(-2), 'fork');
+  assert.equal(state.status, 'unknown');
+  assert.equal(state.terminalRunId, ids.at(-2));
 });
 
 test('DSH fork cannot bind an unproved or subagent identity, retry a lost receipt or fall back to a blank session', async t => {

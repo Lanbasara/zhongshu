@@ -37,6 +37,9 @@ const childThread = z.object({
 });
 const threadPage = z.object({ data: z.array(childThread).max(100), nextCursor: cursor.nullable() });
 const timedTurn = turn.extend({ startedAt: seconds.nullish(), completedAt: seconds.nullish() });
+// Unknown outcomes invalidate only their own turn. Keep IDs and paging strict.
+const indexedTurn = turn.extend({ status: turn.shape.status.or(z.literal('unknown')).catch('unknown') });
+const turnIndex = z.object({ data: z.array(indexedTurn).max(100), nextCursor: cursor.nullable() });
 const firstLine = (value: string, bytes: number) => { const line = value.trim().split('\n')[0] ?? ''; return Buffer.byteLength(line) <= bytes ? line : line.slice(0, Math.floor(bytes / 3)) + '…'; };
 const queuePage = z.object({ data: z.array(queuedMessage).max(100) });
 const userInput = (operation: z.infer<typeof operationSchema>) => [
@@ -440,22 +443,27 @@ class CodexAdapter implements HarnessAdapter {
     const remaining = new Set(ids);
     const points: import('../../shared/workbench.ts').ForkPoints['points'] = [];
     let latestRunId: string | undefined;
+    let latestDecided = false;
     const cursors = new Set<string>();
     const deadline = performance.now() + 5000;
     let next: string | undefined;
     do {
-      const page = parse(z.object({ data: z.array(turn).max(100), nextCursor: cursor.nullable() }), await this.rpc.request('thread/turns/list', {
+      const page = parse(turnIndex, await this.rpc.request('thread/turns/list', {
         threadId: binding.id, limit: 100, sortDirection: 'desc', itemsView: 'notLoaded', ...(next ? { cursor: next } : {}),
       }));
       for (const value of page.data) {
         const requested = remaining.delete(value.id);
         if (value.status === 'inProgress') continue;
-        if (!latestRunId || requested) points.push({runId:value.id, status:value.status});
-        latestRunId ??= value.id;
+        // Only a known in-progress turn permits looking back for the header shortcut.
+        const candidate = !latestDecided;
+        latestDecided = true;
+        if (value.status === 'unknown') continue;
+        if (candidate || requested) points.push({runId:value.id, status:value.status});
+        if (candidate) latestRunId = value.id;
       }
       if (!page.nextCursor || cursors.has(page.nextCursor)) break;
       cursors.add(page.nextCursor); next = page.nextCursor;
-    } while ((!latestRunId || remaining.size) && performance.now() < deadline);
+    } while ((!latestDecided || remaining.size) && performance.now() < deadline);
     return { latestRunId, points };
   }
 
@@ -536,11 +544,11 @@ class CodexAdapter implements HarnessAdapter {
     // Stop fetching on timeout without assuming the selected turn completed.
     const deadline = performance.now() + 5_000;
     for (let page = 0; purpose === 'fork' ? performance.now() < deadline : page < 10; page++) {
-      const turns = parse(z.object({ data: z.array(turn).max(100), nextCursor: cursor.nullable() }), await this.rpc.request('thread/turns/list', {
+      const turns = parse(turnIndex, await this.rpc.request('thread/turns/list', {
         threadId: binding.id, limit: 100, sortDirection: 'desc', itemsView: 'notLoaded', ...(next ? { cursor: next } : {}),
       }));
       const found = turns.data.find(value => value.id === target);
-      if (found) return found.status === 'inProgress' ? undefined : found.status;
+      if (found) return found.status === 'inProgress' || found.status === 'unknown' ? undefined : found.status;
       if (!turns.nextCursor) return undefined;
       if (cursors.has(turns.nextCursor)) throw new HarnessError('codex_history_no_progress');
       cursors.add(turns.nextCursor); next = turns.nextCursor;
@@ -556,7 +564,7 @@ class CodexAdapter implements HarnessAdapter {
       const terminalStatus = targetRunId ? await this.terminalRun(binding, targetRunId, purpose) : undefined;
       // Read the current run, queue and status after the target lookup. A later
       // native notification turn must not reuse an idle snapshot from before it.
-      const turns = parse(z.object({ data: z.array(turn).max(100), nextCursor: cursor.nullable() }), await this.rpc.request('thread/turns/list', { threadId: binding.id, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' }));
+      const turns = parse(turnIndex, await this.rpc.request('thread/turns/list', { threadId: binding.id, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' }));
       const latest = turns.data[0];
       let pendingInputs = 0; let next: string | undefined;
       for (let page = 0; page < 10; page++) {
@@ -569,6 +577,8 @@ class CodexAdapter implements HarnessAdapter {
       if (native.thread.id !== binding.id) throw new HarnessError('codex_native_identity_mismatch');
       const status = native.thread.status;
       const common = { pendingInputs, configurationVerified: verified, ...(latest ? { runId: latest.id } : {}), ...(terminalStatus ? { terminalRunId: targetRunId, terminalStatus } : {}) };
+      if (latest?.status === 'unknown' && status.type !== 'active')
+        return { ...common, status: 'unknown', reason: 'codex_state_unconfirmed' };
       if (!verified) {
         // A configuration mismatch still allows a positive read of native idleness.
         return { ...common, status: status.type === 'idle' && latest?.status !== 'inProgress' ? 'idle' : 'unknown', reason: 'codex_configuration_mismatch' };

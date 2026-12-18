@@ -105,7 +105,8 @@ export function useForks({conversation,visible,enabled,csrf,catalogs,choose,repo
     if (edit) setCustom({source:conversation,runId,plan});
     else void submit(conversation.id,{id:crypto.randomUUID(),runId,plan});
   };
-  const reason = !enabled ? '对话暂不可分叉' : !data ? '正在核对轮末…' : '没有可核实的已结束轮次';
+  const reason = !enabled ? '对话暂不可分叉' : !data ? '正在核对轮末…'
+    : data.points.length ? '最近轮末未核实，请从正文选择' : '没有可核实的已结束轮次';
   return {
     points:data?.points, start, list:setList, locked, submitting:id ? busy.current.get(id) : undefined,
     menu:conversation && <>

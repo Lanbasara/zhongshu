@@ -233,6 +233,8 @@ function executionState(binding: Binding, snapshot: Snapshot): NativeState {
   }
   if (values.userQuestions?.active.length || (running && (approvals.size || questions.size))) return { status: 'waiting', runId: latestRun, pendingInputs, configurationVerified, reason: 'DSH 正在等你回答或批准。' };
   if (running) return { status: 'running', runId: latestRun, pendingInputs, configurationVerified };
+  if (latestRun && !terminalPoint(binding.id, snapshot, latestRun))
+    return { status: 'unknown', runId: latestRun, pendingInputs, configurationVerified, reason: '无法核实 DSH 最近一轮的结束状态。' };
   if (inherited) return { status: 'idle', runId: latestRun, pendingInputs, configurationVerified };
   if (lastEnd === 'interrupted' || lastEnd === 'aborted') return { status: 'interrupted', runId: latestRun, pendingInputs, configurationVerified, reason: lastEnd === 'aborted' ? '本轮已停止；原生排队输入可能仍保留。' : 'DSH 进程中断了本轮；工具副作用需要单独核对。' };
   if (lastEnd && lastEnd !== 'completed') return { status: 'failed', runId: latestRun, pendingInputs, configurationVerified, reason: '原生本轮未正常完成。' };
@@ -285,7 +287,14 @@ export function itemFrom(session: string, event: Event, live = false, inferredTu
   }
   if (event.type === 'approval/asked') return { ...base, kind: 'notice', text: 'DSH 请求审批。' };
   if (event.type === 'approval/decided' && data.outcome === 'unavailable') return { ...base, kind: 'notice', text: 'DSH 没有可用的审批处理入口；本次请求未获授权。', status: 'failed' };
-  if (event.type === 'turn/end' && object(data.reason).kind !== 'completed') return { ...base, kind: 'notice', text: object(data.reason).kind === 'interrupted' ? 'DSH 进程在本轮完成前退出，工具结果需核对。' : '原生本轮已停止或未正常完成。', status: 'failed' };
+  if (event.type === 'turn/end' && object(data.reason).kind !== 'completed') {
+    const kind = object(data.reason).kind;
+    if (typeof kind !== 'string' || !terminalReasons.has(kind))
+      return { ...base, kind: 'notice', text: '无法核实 DSH 本轮的结束状态。', status: 'unknown' };
+    const text = kind === 'interrupted' ? 'DSH 进程在本轮完成前退出，工具结果需核对。'
+      : kind === 'aborted' ? '本轮已停止。' : '原生本轮未正常完成。';
+    return { ...base, kind: 'notice', text, status: 'failed' };
+  }
 }
 export function historyItems(session: string, events: Event[], activeTurn?: number, outline: TurnOutline = [], cwd?: string): NativeItem[] {
   const items = new Map<string, NativeItem>();
