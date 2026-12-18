@@ -413,13 +413,16 @@ test('fork waits for proof of a completed turn and protects the source during na
   }
   assert.equal(calls, 0);
   f.setState({ ...nativeState, terminalRunId: runId, terminalStatus: 'completed' });
-  const pending = fork();
-  await eventually(() => calls === 1);
-  try { await assert.rejects(f.workbench.deleteConversation(source), { code: 'conversation_has_forks' }); }
-  finally { release(); }
-  await assert.rejects(pending, { code: 'fork_rejected' });
+  const post = (action: string, body: unknown) => f.request('/conversations/' + source + '/' + action, { method: 'POST', body });
+  const pending = post('fork', { id: randomUUID(), runId });
+  try {
+    await eventually(() => calls === 1);
+    assert.equal((await post('delete', { confirm: true })).body.error, 'conversation_has_forks');
+    assert.equal((await post('manage', { action: 'archive', archived: true })).status, 200);
+  } finally { release(); }
+  assert.equal((await pending).body.error, 'fork_rejected');
   assert.equal(f.store.hasForks(source), false);
-  f.store.setArchived(source, true, () => true);
+  assert.equal(f.store.getConversation(source)?.archived, true);
   await assert.rejects(fork(), { code: 'conversation_archived' });
   assert.equal(calls, 1);
 });
@@ -443,7 +446,7 @@ test('a mismatched native identity leaves no child or deletion lock, while an un
   assert.equal(f.store.hasForks(source), true);
 });
 
-test('nested and sibling forks have distinct titles and archived forks still protect their source', async t => {
+test('a stale deletion confirmation cannot bypass a new or archived direct fork', async t => {
   const f = await fixture(t, {}, false, 'codex');
   const source = f.seed(), runId = 'turn1';
   f.setState({ ...nativeState, runId, terminalRunId: runId, terminalStatus: 'completed' });
@@ -452,18 +455,61 @@ test('nested and sibling forks have distinct titles and archived forks still pro
     bind(binding);
     return binding;
   };
-  f.adapter.delete = async () => {};
+  const deleted: string[] = [];
+  f.adapter.delete = async binding => { deleted.push(binding.id); };
+  const path = (id: string) => '/conversations/' + id;
+  const list = async (id: string) => forksSchema.parse((await f.request(path(id) + '/forks')).body).conversations;
+  const remove = (id: string, confirm = true) => f.request(path(id) + '/delete', { method: 'POST', body: { confirm } });
+  assert.deepEqual(await list(source), []);
   const child = await f.workbench.fork(source, runId, randomUUID());
+  assert.deepEqual(await list(child.id), []);
   const nested = await f.workbench.fork(child.id, runId, randomUUID());
   const sibling = await f.workbench.fork(source, runId, randomUUID());
   assert.deepEqual([child, nested, sibling].map(c => c.title), [1, 2, 3].map(n => '<synthetic title> · 分叉 ' + n));
   assert.equal(nested.fork?.sourceId, child.id);
-  f.store.setArchived(nested.id, true, () => true);
-  await assert.rejects(f.workbench.deleteConversation(child.id), { code: 'conversation_has_forks' });
-  await f.workbench.deleteConversation(nested.id);
+  assert.equal((await f.request(path(nested.id) + '/manage', { method: 'POST', body: { action: 'archive', archived: true } })).status, 200);
+  assert.deepEqual((await list(source)).map(row => row.id), [sibling.id, child.id]);
+  assert.deepEqual((await list(child.id)).map(row => [row.id, row.archived]), [[nested.id, true]]);
+  for (const id of [source, child.id]) {
+    const refusal = await remove(id);
+    assert.deepEqual([refusal.status, refusal.body.error], [409, 'conversation_has_forks']);
+    assert.equal(f.store.deletions.get(id), null);
+  }
+  assert.equal((await remove(nested.id, false)).status, 400);
+  assert.deepEqual(deleted, []);
+  assert.equal((await remove(nested.id)).body.status, 'completed');
+  assert.deepEqual(deleted, [nested.binding!.id]);
+  assert.deepEqual(await list(child.id), []);
+  assert.deepEqual((await list(source)).map(row => row.id), [sibling.id, child.id]);
   await f.workbench.deleteConversation(child.id);
   await f.workbench.deleteConversation(sibling.id);
   assert.equal(f.store.hasForks(source), false);
+});
+
+test('a fork rechecks archive and deletion after native turn lookup, before reserving its child', async t => {
+  const f = await fixture(t, {}, false, 'codex');
+  const source = f.seed(), runId = 'turn1', path = '/conversations/' + source;
+  f.setState({ ...nativeState, runId, terminalRunId: runId, terminalStatus: 'completed' });
+  let calls = 0;
+  f.adapter.fork = async () => { calls++; throw new HarnessError('fork_rejected'); };
+  f.adapter.delete = async () => {};
+  const archive = (archived: boolean) => f.request(path + '/manage', { method: 'POST', body: { action: 'archive', archived } });
+  for (const action of ['archive', 'delete']) {
+    const paused = f.pauseNextState(), id = randomUUID();
+    const pending = f.request(path + '/fork', { method: 'POST', body: { id, runId } });
+    try {
+      await eventually(paused.entered);
+      const result = action === 'archive' ? await archive(true) :
+        await f.request(path + '/delete', { method: 'POST', body: { confirm: true } });
+      assert.equal(result.status, 200);
+    } finally { paused.release(); }
+    const refusal = await pending;
+    assert.equal(refusal.body.error, action === 'archive' ? 'conversation_archived' : 'conversation_deleted');
+    assert.equal(f.store.getConversation(id), null);
+    assert.equal(f.store.hasForks(source), false);
+    if (action === 'archive') assert.equal((await archive(false)).status, 200);
+  }
+  assert.equal(calls, 0);
 });
 
 test('draft preparation requires authentication and CSRF before native work and keeps native identity private', async t => {
@@ -1047,7 +1093,7 @@ for (const harness of ['codex', 'dsh'] as const) test(harness + ' nested forks r
   };
   const original = submitted(source, 'original', 2), missing = submitted(source, 'no-turn');
   const unrelated = submitted(foreign, 'unrelated', 2), later = submitted(source, 'later', 4);
-  const sessions = ['child', 'nested'];
+  const sessions = ['child', 'nested', 'sibling'];
   f.adapter.state = async (binding, target) => ({
     ...nativeState, runId: run(binding.id, binding.id === root ? 4 : 3),
     ...(target ? { terminalRunId: target, terminalStatus: 'completed' as const } : {}),
@@ -1083,17 +1129,22 @@ for (const harness of ['codex', 'dsh'] as const) test(harness + ' nested forks r
   };
   const child = await fork(source, root), nested = await fork(child, 'child');
   assert.equal((await post(path(source) + '/manage', { action: 'archive', archived: true })).status, 200);
+  assert.equal((await post(path(source) + '/fork', { id: randomUUID(), runId: run(root, 3) })).body.error, 'conversation_archived');
   const url = path(nested);
   const snapshot = snapshotSchema.parse((await f.request(url)).body);
   assert.deepEqual(snapshot.operations, []);
-  const items = [...snapshot.history.items];
-  let cursor = snapshot.history.olderCursor;
-  while (cursor) {
-    const page = historyPageSchema.parse((await f.request(url + '/history?cursor=' + encodeURIComponent(cursor))).body);
-    items.unshift(...page.items);
-    cursor = page.olderCursor;
-    if (!cursor) assert.deepEqual(page.turnFiles, [{ runId: run('nested', 2), paths: ['note.md'], limited: false }]);
-  }
+  const history = async (id: string, session: string, latest: typeof snapshot.history) => {
+    const items = [...latest.items];
+    let cursor = latest.olderCursor;
+    while (cursor) {
+      const page = historyPageSchema.parse((await f.request(path(id) + '/history?cursor=' + encodeURIComponent(cursor))).body);
+      items.unshift(...page.items);
+      cursor = page.olderCursor;
+      if (!cursor) assert.deepEqual(page.turnFiles, [{ runId: run(session, 2), paths: ['note.md'], limited: false }]);
+    }
+    return items;
+  };
+  const items = await history(nested, 'nested', snapshot.history);
   assert.equal(new Set(items.map(value => value.id)).size, items.length);
   assert.equal(items.at(-1)?.text, 'response 109');
   const reply = item('nested', 1), input = items[1]!;
@@ -1104,7 +1155,7 @@ for (const harness of ['codex', 'dsh'] as const) test(harness + ' nested forks r
     assert.equal(forged.images, undefined);
     assert.equal(forged.references, undefined);
   }
-  const resource = (id: string) => f.app.inject({ url: '/api/private/workbench' + url + '/resources/' + id, headers: { cookie: f.credentials.cookie } });
+  const resource = (id: string, owner = nested) => f.app.inject({ url: '/api/private/workbench' + path(owner) + '/resources/' + id, headers: { cookie: f.credentials.cookie } });
   assert.deepEqual((await resource(input.images![0]!.id)).rawPayload, Buffer.concat([png, Buffer.from('original')]));
   assert.deepEqual((await resource(items.find(value => value.id === item('nested', 7))!.images![0]!.id)).rawPayload, png);
   for (const entry of [original, later, unrelated, missing]) assert.equal((await resource(entry.image.id)).statusCode, 404);
@@ -1121,4 +1172,45 @@ for (const harness of ['codex', 'dsh'] as const) test(harness + ' nested forks r
   assert.ok(actual.includes('[引用消息 ' + reply + ']\nfirst answer and file_name'));
   assert.ok(actual.includes('[引用消息 ' + input.id + ']\noriginal'));
   assert.equal(f.store.listOperations({ conversationId: nested }).length, 1);
+  assert.equal((await post(path(source) + '/manage', { action: 'archive', archived: false })).status, 200);
+  const sibling = await fork(source, root);
+  const list = async (id: string) => forksSchema.parse((await f.request(path(id) + '/forks')).body).conversations.map(row => row.id);
+  const remove = (id: string) => post(path(id) + '/delete', { confirm: true });
+  const attempts: string[] = [];
+  f.adapter.delete = async binding => {
+    attempts.push(binding.id);
+    if (attempts.length === 1) throw new HarnessError('codex_delete_unsupported');
+    if (attempts.length === 2) throw new HarnessError('codex_delete_unknown');
+  };
+  if (dsh) {
+    for (const id of [source, nested]) assert.equal((await remove(id)).body.error, 'conversation_delete_unsupported');
+    assert.deepEqual(attempts, []);
+    assert.deepEqual(await list(child), [nested]);
+  } else {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const failure = await remove(nested);
+      assert.ok(failure.status >= 400);
+      assert.equal(attempts.length, attempt);
+      assert.equal(f.store.deletions.get(nested)?.status, 'failed');
+      assert.deepEqual(await list(child), [nested]);
+      assert.equal((await remove(child)).body.error, 'conversation_has_forks');
+      assert.equal((await resource(input.images![0]!.id)).statusCode, 200);
+    }
+    assert.equal((await remove(nested)).body.status, 'completed');
+    assert.deepEqual(attempts, ['nested', 'nested', 'nested']);
+    assert.deepEqual(await list(child), []);
+    assert.equal((await resource(input.images![0]!.id)).statusCode, 404);
+  }
+  assert.deepEqual(await list(source), [sibling, child]);
+  for (const [id, session] of [[source, root], [child, 'child'], [sibling, 'sibling']] as const) {
+    const detail = snapshotSchema.parse((await f.request(path(id))).body);
+    assert.equal(detail.conversation.fork?.sourceId, id === source ? undefined : source);
+    const remaining = await history(id, session, detail.history);
+    const message = remaining[1]!;
+    assert.equal(message.text, 'original');
+    assert.deepEqual(message.references, [quote(item(session, 1), 'first answer')]);
+    assert.deepEqual((await resource(message.images![0]!.id, id)).rawPayload, Buffer.concat([png, Buffer.from('original')]));
+    const output = remaining.find(value => value.id === item(session, 7))!;
+    assert.deepEqual((await resource(output.images![0]!.id, id)).rawPayload, png);
+  }
 });
