@@ -69,7 +69,9 @@ test('permanent E04 controls reject once, preserve native state and reach real H
   }
   async function create(harnessId: string) {
     const id = randomUUID(); const title = 'E04-' + id;
-    assert.equal((await post('/conversations', { id, title, harnessId, workspaceId: 'a', configuration: { modelId: 'fixture-model', permissionId: 'fixture-write' } })).status, 202);
+    assert.equal((await post('/conversations', { id, title, harnessId, workspaceId: 'a', configuration: {
+      modelId: 'fixture-model', permissionId: 'fixture-write', reasoningEffort: 'low',
+    } })).status, 202);
     await until(async () => (await snapshot(id)).conversation.readiness === 'ready'); return { id, title };
   }
   const message = (id = randomUUID()) => ({ id, type: 'message', payload: { text: 'Synthetic E04 input' } });
