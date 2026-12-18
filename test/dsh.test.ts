@@ -14,7 +14,8 @@ import { snapshotSchema, stateFrom, terminalRunFrom } from '../src/harness/dsh/n
 import type { Binding, NativeChange } from '../src/harness/types.ts';
 
 type Event = { type: string; seq: number; time: number; data: Record<string, unknown> };
-type Session = { id: string; cwd: string; model: { provider: string; model: string; reasoningEffort?: string }; permission: string; events: Event[]; turn: number; open: number | null; inbox: unknown[]; stepInbox: unknown[]; questions: unknown[]; plan?: { active: boolean; pending: boolean }; agentPreset?: string };
+type Session = { id: string; cwd: string; model: { provider: string; model: string; reasoningEffort?: string }; permission: string; events: Event[]; turn: number; open: number | null; inbox: unknown[]; stepInbox: unknown[]; questions: unknown[]; plan?: { active: boolean; pending: boolean }; agentPreset?: string;
+  isSeeded?: boolean; origin?: 'subagent'; parentSession?: string; lastUsed?: Session['model'] };
 async function until(predicate: () => boolean, timeout = 4000): Promise<void> { const end = Date.now() + timeout; while (!predicate()) { if (Date.now() > end) assert.fail('condition did not become true'); await delay(10); } }
 
 /** Protocol fixture only. These tests make no claim about real model execution. */
@@ -23,6 +24,7 @@ async function host(requestLimit = 1024 * 1024) {
   const follows = new Map<string, { socket: WebSocket; session: string }>();
   const calls: { method: string; args: Record<string, any> }[] = [];
   let rejectModel = false; let losePromptReceipt = false; let exchanges = 0; let nextPage: (() => void) | undefined; let followCalls = 0;
+  let nextFork: ((session: Session) => void) | 'reject' | 'disconnect' | undefined;
   let catalog: unknown = { groups: [{ id: 'deepseek-account', name: 'DeepSeek', models: [{ id: 'test-model', name: 'Test', reasoning: { efforts: [{ id: 'high', name: 'High' }] } }] }] };
   let signedIn = true;
   let profile: 'ready' | 'failed' | 'rejected' = 'ready';
@@ -42,7 +44,7 @@ async function host(requestLimit = 1024 * 1024) {
     for (const [streamId, follow] of follows) if (follow.session === session.id && follow.socket.readyState === WebSocket.OPEN) follow.socket.send(JSON.stringify({ type: 'item', streamId, value: { type: 'event', event } }));
     return event;
   }
-  const projections = (session: Session) => ({ asOfSeq: Math.max(0, session.events.length - 1), values: { permissions: { currentValue: session.permission }, modelSelection: { next: session.model, lastUsed: session.turn ? session.model : null }, inbox: { 'next-turn': session.inbox, 'next-step': session.stepInbox }, turnOutline: session.events.filter(event => event.type === 'turn/start').map(event => ({ turn: event.data.turn, seq: event.seq, prompt: '', response: '' })), userQuestions: { active: session.questions }, ...(session.plan ? { plan: session.plan } : {}), agentPreset: session.agentPreset ?? 'standard' } });
+  const projections = (session: Session) => ({ asOfSeq: Math.max(0, session.events.length - 1), values: { permissions: { currentValue: session.permission }, modelSelection: { next: session.model, lastUsed: session.lastUsed ?? (session.turn ? session.model : null) }, inbox: { 'next-turn': session.inbox, 'next-step': session.stepInbox }, turnOutline: session.events.filter(event => event.type === 'turn/start').map(event => ({ turn: event.data.turn, seq: event.seq, prompt: '', response: '' })), userQuestions: { active: session.questions }, ...(session.plan ? { plan: session.plan } : {}), agentPreset: session.agentPreset ?? 'standard' } });
   const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? '/', 'http://127.0.0.1');
     if (url.pathname === '/connect') {
@@ -94,6 +96,30 @@ async function host(requestLimit = 1024 * 1024) {
           }
           sessions.set(id, created); append(created, 'permission/preset', { preset: 'workspace-write' }); value = { sessionId: id, ...(created.agentPreset ? { agentPreset: created.agentPreset } : {}) }; break;
         }
+        case 'session/fork': {
+          assert.ok(session);
+          const hook = nextFork; nextFork = undefined;
+          const end = session.events[args.request.atSeq];
+          if (hook === 'reject' || !end) {
+            response.setHeader('Content-Type', 'application/json');
+            response.end(JSON.stringify({ type: 'server-response', rpcId: body.rpcId, result: { ok: false, error: { code: 'session/fork-unavailable' } } }));
+            return;
+          }
+          assert.equal(end.type, 'turn/end');
+          const events = structuredClone(session.events.slice(0, end.seq + 1));
+          // DSH 0.2.2 copies the inclusive cut and marks its end. Ordinary forks have no parentSession or origin.
+          events.push({ type: 'session/end-seed', seq: end.seq + 1, time: end.time, data: { inherited: true } });
+          const id = `session-${sessions.size + 1}`;
+          const child: Session = { id, cwd: session.cwd, events, isSeeded: true, turn: Number(end.data.turn), open: null,
+            model: { provider: 'deepseek-account', model: 'host-default', reasoningEffort: 'low' },
+            lastUsed: structuredClone(session.model), permission: 'workspace-write', agentPreset: session.agentPreset,
+            plan: { active: events.findLast(event => event.type === 'plan/mode')?.data.active === true, pending: false },
+            inbox: [], stepInbox: [], questions: [] };
+          sessions.set(id, child);
+          if (hook === 'disconnect') { response.destroy(); return; }
+          hook?.(child);
+          value = { sessionId: id }; break;
+        }
         case 'session/selectModel': {
           if (rejectModel) { response.setHeader('Content-Type', 'application/json'); response.end(JSON.stringify({ type: 'server-response', rpcId: body.rpcId, result: { ok: false, error: { code: 'session/model-unavailable' } } })); return; }
           assert.ok(session); session.model = { provider: args.request.provider, model: args.request.model, reasoningEffort: args.request.reasoningEffort }; append(session, 'model/selection', session.model); value = { selected: session.model }; break;
@@ -122,6 +148,7 @@ async function host(requestLimit = 1024 * 1024) {
         }
         case 'session/prompt': {
           assert.ok(session); const message = { source: { kind: 'user', rpcId: args.request.requestId }, content: args.request.content };
+          if (session.isSeeded) session.lastUsed = structuredClone(session.model);
           append(session, 'agent/inbox/spliced', { inserted: [message] }); session.turn++; session.open = session.events.length; append(session, 'turn/start', { turn: session.turn }); append(session, 'user/message', message);
           if (losePromptReceipt) { response.destroy(); return; } value = { accepted: true }; break;
         }
@@ -159,13 +186,15 @@ async function host(requestLimit = 1024 * 1024) {
         assert.equal(message.endpoint, 'session/follow'); const input = message.payload.args.request; followRequests.push({ kind: input.address.kind, activate: input.activate }); const session = sessions.get(input.address.sessionId); assert.ok(session);
         follows.set(message.streamId, { socket: ws, session: session.id }); followCalls++;
         const records = session.events.slice(-input.maxMessages).map(event => ({ type: 'event', event }));
-        ws.send(JSON.stringify({ type: 'item', streamId: message.streamId, value: { type: 'snapshot', header: { id: session.id, cwd: session.cwd }, cursor: session.events.length - 1, records, hasMore: session.events.length > records.length, projections: projections(session) } }));
+        const header = { id: session.id, cwd: session.cwd, isSeeded: session.isSeeded ?? false, origin: session.origin, parentSession: session.parentSession };
+        ws.send(JSON.stringify({ type: 'item', streamId: message.streamId, value: { type: 'snapshot', header, cursor: session.events.length - 1, records, hasMore: session.events.length > records.length, projections: projections(session) } }));
       });
     });
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve)); const address = server.address(); assert.ok(address && typeof address !== 'string');
   const launch = `http://127.0.0.1:${address.port}/?token=${token}`;
   return { launch, sessions, calls, peers, follows, followRequests, append, settled, eventStreams,
+    onNextFork(hook: typeof nextFork) { nextFork = hook; },
     ask(agentId: string, event: string, request: unknown) {
       const eventId = randomUUID(); parked.set(eventId, { event, agentId, request });
       for (const [streamId, stream] of eventStreams) forward(streamId, stream.socket, eventId, { event, agentId, request });
@@ -183,6 +212,166 @@ async function setup(requestLimit?: number) {
 }
 
 function approvalContext() { return { id: randomUUID(), role: 'user', source: { kind: 'user-approval' }, content: [{ type: 'text', text: 'The approval policy has changed.' }] }; }
+
+async function forkSource(context: Awaited<ReturnType<typeof setup>>, agentPreset = 'standard') {
+  const { adapter, directory, fixture } = context;
+  const modelId = (await adapter.catalog()).models[0]!.id;
+  const configuration = { modelId, permissionId: 'danger-full-access', reasoningEffort: 'high', agentPreset };
+  const source = await adapter.create({ cwd: directory, configuration }, () => {});
+  const native = fixture.sessions.get(source.id)!;
+  for (let turn = 1; turn <= 4; turn++) {
+    assert.equal((await adapter.submit(source, { id: randomUUID(), text: `turn-${turn}` })).outcome, 'accepted');
+    if (turn === 2) fixture.append(native, 'subagent/catalog', { childId: 'source-child' });
+    fixture.append(native, 'assistant/message', { turn, step: 1, message: { content: [{ type: 'text', text: `reply-${turn}` }] } });
+    fixture.append(native, 'turn/end', { turn, reason: { kind: 'completed' } }); native.open = null;
+  }
+  assert.equal((await adapter.setPlan!(source, true)).outcome, 'accepted');
+  const end = native.events.find(event => event.type === 'turn/end' && event.data.turn === 3)!;
+  return { source, native, end, target: `dsh:${source.id}:turn:3`, configuration };
+}
+
+for (const preset of ['standard', 'ptc']) test(`DSH fork keeps ${preset}, the exact third turn and current settings across reopen`, async t => {
+  const context = await setup(); t.after(() => context.close());
+  const { source, native, end, target, configuration } = await forkSource(context, preset);
+  const { fixture, adapter } = context;
+  const before = structuredClone(native);
+  const calls = fixture.calls.length;
+  let bound: Binding | undefined;
+  const child = await adapter.fork!(source, target, 'branch', value => { bound = value; }, { configuration, plan: true, status: 'completed' });
+  assert.deepEqual(bound, child);
+  assert.notEqual(child.id, source.id);
+  assert.equal(child.cwd, source.cwd);
+  assert.equal(child.details.inheritedRunId, `dsh:${child.id}:turn:3`);
+  assert.deepEqual(fixture.calls.slice(calls).filter(call => ['session/fork', 'session/create', 'agentPresets/select', 'session/prompt'].includes(call.method)),
+    [{ method: 'session/fork', args: { request: { sessionId: source.id, atSeq: end.seq } } }]);
+  const copy = fixture.sessions.get(child.id)!;
+  assert.deepEqual(copy.events.slice(0, end.seq + 1), before.events.slice(0, end.seq + 1));
+  assert.deepEqual([copy.turn, copy.model, copy.permission, copy.agentPreset, copy.plan], [3, native.model, native.permission, preset, native.plan]);
+  assert.deepEqual(native, before);
+  const reopened = createDshAdapter({ launchFile: context.file }); t.after(() => reopened.close());
+  const state = await reopened.state(child);
+  assert.deepEqual([state.status, state.configurationVerified, state.pendingInputs, state.plan?.active], ['idle', true, 0, true]);
+  const messages = async (binding: Binding) => (await reopened.history(binding)).items.filter(item => item.kind === 'user').map(item => item.text);
+  assert.deepEqual(await messages(child), ['turn-1', 'turn-2', 'turn-3']);
+  assert.deepEqual((await reopened.subagents!(child)).agents, []);
+  assert.equal((await reopened.stopSubagent!(child, 'source-child')).outcome, 'rejected');
+  assert.equal(fixture.calls.some(call => call.method === 'subagents/interruptByParent'), false);
+  assert.equal((await reopened.setPlan!(child, false)).outcome, 'accepted');
+  assert.equal((await reopened.submit(child, { id: randomUUID(), text: 'branch only' })).outcome, 'accepted');
+  assert.equal((await reopened.submit(source, { id: randomUUID(), text: 'source only' })).outcome, 'accepted');
+  assert.deepEqual(await messages(child), ['turn-1', 'turn-2', 'turn-3', 'branch only']);
+  assert.deepEqual(await messages(source), ['turn-1', 'turn-2', 'turn-3', 'turn-4', 'source only']);
+  assert.equal(native.plan?.active, true);
+  assert.equal(copy.plan?.active, false);
+});
+
+test('DSH fork points require exact durable closers and can precede a long open turn', async t => {
+  const context = await setup(); t.after(() => context.close());
+  const { source, native, end, target } = await forkSource(context);
+  const { fixture, adapter } = context;
+  const fourth = `dsh:${source.id}:turn:4`;
+  native.events.splice(native.events.findIndex(event => event.type === 'turn/end' && event.data.turn === 4));
+  for (let i = 0; i < 125; i++) fixture.append(native, 'synthetic/metadata', { i });
+  for (const [kind, status] of [['aborted', 'interrupted'], ['interrupted', 'interrupted'], ['error', 'failed'], ['blocked', 'failed'], ['max-tokens', 'failed']] as const) {
+    end.data.reason = { kind };
+    assert.deepEqual(await adapter.forkPoints!(source, [target, fourth, 'dsh:other:turn:3']),
+      { latestRunId: target, points: [{ runId: target, status }] });
+    const child = await adapter.fork!(source, target, 'branch', () => {}, { configuration: source.configuration, plan: false, status });
+    assert.equal((await adapter.state(child)).status, 'idle');
+    assert.equal(fixture.sessions.get(child.id)!.turn, 3);
+  }
+  const count = fixture.calls.length;
+  end.data.reason = { kind: 'unknown' };
+  assert.deepEqual((await adapter.forkPoints!(source, [target, fourth])).points, []);
+  const unexpected = () => assert.fail('must not bind a branch without a verified terminal event');
+  await assert.rejects(adapter.fork!(source, target, 'branch', unexpected), { code: 'fork_rejected' });
+  end.type = 'synthetic/missing';
+  fixture.append(native, 'turn/end', { turn: 3, reason: { kind: 'completed' } });
+  await assert.rejects(adapter.fork!(source, target, 'branch', unexpected), { code: 'fork_rejected' });
+  await assert.rejects(adapter.fork!(source, fourth, 'branch', unexpected), { code: 'fork_rejected' });
+  assert.equal(fixture.calls.slice(count).some(call => call.method === 'session/fork'), false);
+});
+
+test('DSH fork points share pages across older turns and cannot promote unknown endings to latest', async t => {
+  const context = await setup(); t.after(() => context.close());
+  const { source, native } = await forkSource(context);
+  const { fixture, adapter } = context;
+  for (let turn = 5; turn <= 200; turn++) {
+    fixture.append(native, 'turn/start', { turn });
+    fixture.append(native, 'turn/end', { turn, reason: { kind: turn === 200 ? 'unknown' : 'completed' } });
+  }
+  const ids = Array.from({ length: 200 }, (_, i) => `dsh:${source.id}:turn:${i + 1}`);
+  const result = await adapter.forkPoints!(source, ids);
+  assert.equal(result.latestRunId, undefined);
+  assert.deepEqual(result.points.map(point => point.runId).reverse(), ids.slice(0, -1));
+  assert.ok(fixture.calls.filter(call => call.method === 'session/page').length <= 4);
+});
+
+test('DSH fork cannot bind an unproved or subagent identity, retry a lost receipt or fall back to a blank session', async t => {
+  const context = await setup(); t.after(() => context.close());
+  const { source, target } = await forkSource(context);
+  const { fixture, adapter } = context;
+  const count = fixture.calls.length;
+  const fork = () => adapter.fork!(source, target, 'branch', () => assert.fail('unverified binding'));
+  fixture.onNextFork('reject'); await assert.rejects(fork(), { code: 'fork_rejected' });
+  fixture.onNextFork('disconnect'); await assert.rejects(fork(), { code: 'DSH_RPC_UNAVAILABLE' });
+  const faults: ((child: Session) => void)[] = [
+    child => { child.origin = 'subagent'; },
+    child => { child.parentSession = source.id; },
+    child => { child.isSeeded = false; },
+    child => { child.events.pop(); },
+    child => { child.events.at(-1)!.data = {}; },
+    child => { child.events.at(-2)!.time++; },
+  ];
+  for (const fault of faults) {
+    fixture.onNextFork(fault);
+    await assert.rejects(fork(), { code: 'fork_identity_mismatch' });
+  }
+  assert.deepEqual(fixture.calls.slice(count).map(call => call.method), Array(faults.length + 2).fill('session/fork'));
+  assert.ok(fixture.followRequests.slice(-faults.length * 2).every(request => request.activate === false));
+});
+
+test('DSH custom fork verifies the next model separately from the inherited request and detects later drift', async t => {
+  const context = await setup(); t.after(() => context.close());
+  const { source, target, configuration } = await forkSource(context, 'ptc');
+  const { fixture, adapter } = context;
+  fixture.setCatalog({ groups: [{ id: 'deepseek-account', name: 'DeepSeek', models: [
+    { id: 'another-model', name: 'Other', reasoning: { efforts: [{ id: 'medium', name: 'Medium' }] } },
+  ] }] });
+  const modelId = (await adapter.catalog()).models[0]!.id;
+  const child = await adapter.fork!(source, target, 'branch', () => {}, {
+    configuration: { ...configuration, modelId, reasoningEffort: 'medium', permissionId: 'workspace-write' }, plan: false, status: 'completed',
+  });
+  const copy = fixture.sessions.get(child.id)!;
+  assert.deepEqual([copy.model.model, copy.model.reasoningEffort, copy.permission, copy.lastUsed?.model],
+    ['another-model', 'medium', 'workspace-write', 'test-model']);
+  assert.equal((await adapter.submit(child, { id: randomUUID(), text: 'use new model' })).outcome, 'accepted');
+  assert.equal((await adapter.state(child)).configurationVerified, true);
+  copy.lastUsed = fixture.sessions.get(source.id)!.model;
+  assert.equal((await adapter.state(child)).configurationVerified, false);
+});
+
+test('DSH fork setup can resume only on the same verified seed, with the preset locked', async t => {
+  const context = await setup(); t.after(() => context.close());
+  const { source, target, configuration } = await forkSource(context, 'ptc');
+  const { fixture, adapter } = context;
+  const count = fixture.calls.length;
+  fixture.onNextFork(child => { child.agentPreset = 'standard'; });
+  let bound: Binding | undefined;
+  await assert.rejects(adapter.fork!(source, target, 'branch', value => { bound = value; }, { configuration, plan: true, status: 'completed' }),
+    { code: 'fork_configuration_mismatch' });
+  assert.ok(bound);
+  assert.equal((await adapter.submit(bound, { id: randomUUID(), text: 'blocked' })).outcome, 'rejected');
+  const copy = fixture.sessions.get(bound.id)!;
+  copy.agentPreset = 'ptc'; copy.isSeeded = false;
+  await assert.rejects(adapter.finishFork!(bound));
+  assert.deepEqual(fixture.calls.slice(count).map(call => call.method), ['session/fork']);
+  copy.isSeeded = true;
+  await adapter.finishFork!(bound);
+  assert.equal((await adapter.state(bound)).configurationVerified, true);
+  assert.equal(fixture.calls.slice(count).filter(call => call.method === 'session/fork').length, 1);
+  assert.equal(fixture.lockedSelects(), 0);
+});
 
 test('DSH permission setup context permits the first message without clearing native input', async () => {
   const context = await setup();
