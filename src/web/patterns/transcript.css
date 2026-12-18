@@ -48,6 +48,19 @@
 .message-actions button { display:grid; place-items:center; width:28px; height:28px; border-radius:6px; color:var(--zs-text-muted); transition:background var(--zs-duration-response),color var(--zs-duration-response); }
 .message-actions button:hover { background:var(--zs-surface-hover); color:var(--zs-text); }
 .message-actions button.fork-turn { display:inline-flex; align-items:center; gap:4px; width:auto; padding:0 7px; font-size:12px; }
+.message-actions.fork-actions { opacity:1; margin-block:6px 12px; }
+.message-actions small { align-self:center; color:var(--zs-text-muted); }
+.message-actions button:disabled { cursor:default; color:var(--zs-text-placeholder); }
+.turn-end:focus { outline:none; border-bottom:2px solid var(--zs-accent-line); }
+.fork-origin { display:flex; width:100%; align-items:center; justify-content:center; gap:8px; min-height:40px; margin:18px auto; color:var(--zs-accent-text); font-size:var(--zs-type-caption); }
+.fork-origin::before,.fork-origin::after { content:""; flex:1; border-bottom:1px solid var(--zs-line); }
+.fork-list { display:grid; padding:20px; gap:8px; }
+.fork-list > button { text-align:left; padding:10px; overflow-wrap:anywhere; border-radius:var(--zs-radius-item); }
+.fork-list > button:hover { background:var(--zs-surface-hover); }
+@media (hover:none), (max-width:760px) {
+  .message-assistant .message-actions,.message-user .message-actions { opacity:1; }
+  .message-actions button { min-height:36px; min-width:36px; }
+}
 
 /* Process block: a folded summary line; the reader alone opens it and the steps stay folded too. */
 .process { margin:16px 0; border:1px solid var(--zs-line); border-radius:var(--zs-radius-item); background:var(--zs-surface); font-size:var(--zs-type-control); transition:border-color var(--zs-duration-state); }

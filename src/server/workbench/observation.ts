@@ -131,9 +131,9 @@ export class Observation {
       ? this.store.queuedConversations(this.recoveryCursor)
       : this.store.recoverableConversations(this.recoveryCursor);
     for (const id of pending) {
-      if (this.runtimes.has(id) || this.gate.isDeleting(id)) { this.recoveryCursor = id; continue; }
+      if (this.runtimes.has(id) || this.gate.isDeleting(id) || this.gate.preparing(id)) { this.recoveryCursor = id; continue; }
       const conversation = this.bindings.conversation(id);
-      if (!conversation.binding && !conversation.nativePreparationId && conversation.readiness === 'preparing') {
+      if ((conversation.forkPending || (!conversation.binding && !conversation.nativePreparationId)) && conversation.readiness === 'preparing') {
         this.store.setConversationState(id, { readiness: 'blocked', error: 'native_creation_result_unknown' });
         this.recoveryCursor = id; continue;
       }
@@ -181,7 +181,7 @@ export class Observation {
     for (let number = 0; number < LOOKUP_PAGES; number++) {
       const page = await readPage(conversation, adapter, cursor);
       const item = page.items.find(value => value.id === itemId);
-      if (item) { this.history.remember(id, [item]); return item; }
+      if (item) return (await this.history.present(conversation, [item]))[0];
       if (!page.olderCursor) return undefined;
       cursor = page.olderCursor;
     }
@@ -423,7 +423,7 @@ export class Observation {
           const later = state.value.runId;
           const own = this.ledger.latestAcceptedMessage(id);
           // A copied turn is history, not a new automation delivery or an unread result.
-          if (later && later !== current.fork?.runId && later !== target && later !== state.value.terminalRunId && TERMINAL.has(state.value.status) &&
+          if (later && later !== (current.fork?.childRunId ?? current.fork?.runId) && later !== target && later !== state.value.terminalRunId && TERMINAL.has(state.value.status) &&
             (!own || own.runId === state.value.terminalRunId) && this.ledger.startedElsewhere(id, later)) {
             const verified = await adapter.state(current.binding!, later).catch(() => undefined);
             if (this.tasks.closed || this.runtimes.get(id) !== runtime) return;

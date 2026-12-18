@@ -185,8 +185,11 @@ export class Workbench {
   prepareDraft(workspaceId: string, harnessId: HarnessId, expectedId?: string) { return this.desks.creation.prepareDraft(workspaceId, harnessId, expectedId); }
   draftFiles(workspaceId: string, harnessId: HarnessId, directory = '') { return this.desks.creation.draftFiles(workspaceId, harnessId, directory); }
   create(input: Omit<CreateConversation, 'cwd'>): Promise<Conversation> { return this.desks.creation.create(input); }
-  fork(sourceId: string, runId: string, id: string): Promise<Conversation> {
-    return this.desks.creation.fork(sourceId, runId, id);
+  directForks(id: string, beforeId?: string) { return this.desks.creation.directForks(id,beforeId); }
+  forkPoints(id: string, ids: string[]) { return this.desks.creation.forkPoints(id,ids); }
+  verifyFork(id: string) { return this.desks.creation.verifyFork(id); }
+  fork(sourceId: string, runId: string, id: string, options?: Parameters<Creation['fork']>[3]): Promise<Conversation> {
+    return this.desks.creation.fork(sourceId, runId, id, options);
   }
 
   // Sending, stopping, Plan and skills.

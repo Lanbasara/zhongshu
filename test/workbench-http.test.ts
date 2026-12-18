@@ -15,7 +15,7 @@ import { createWorkbenchStore } from '../src/server/workbench-store.ts';
 import { Workbench } from '../src/server/workbench.ts';
 import { createWorkbenchHttp } from '../src/server/workbench-http.ts';
 import { WorkspaceRegistry } from '../src/server/workspace-registry.ts';
-import { attentionSchema, changeEventSchema, conversationListSchema, conversationStateSchema, heartbeatEventSchema, historyPageSchema, liveEventSchema, readyEventSchema, snapshotSchema, workbenchConfigurationSchema } from '../src/shared/workbench.ts';
+import { attentionSchema, changeEventSchema, conversationListSchema, conversationStateSchema, forksSchema, heartbeatEventSchema, historyPageSchema, liveEventSchema, readyEventSchema, snapshotSchema, workbenchConfigurationSchema } from '../src/shared/workbench.ts';
 
 const origin = 'https://workbench.example';
 const configuration = { modelId: 'synthetic-model', permissionId: 'workspace-write' };
@@ -209,7 +209,7 @@ test('fork waits for proof of a completed turn and protects the source during na
   f.adapter.fork = async () => { calls++; await gate; throw new HarnessError('fork_rejected'); };
   const fork = () => f.workbench.fork(source, runId, randomUUID());
   for (const state of [
-    { ...nativeState, terminalRunId: runId, terminalStatus: 'interrupted' as const },
+    { ...nativeState, status: 'waiting' as const, runId, terminalRunId: runId, terminalStatus: 'interrupted' as const },
     { ...nativeState, terminalRunId: 'wrong', terminalStatus: 'completed' as const },
     { ...nativeState, status: 'running' as const }, { ...nativeState, configurationVerified: false },
   ]) {
@@ -328,6 +328,66 @@ test('skills and usage stay behind conversation authorization and skill identity
   assert.equal((await send({ ...payload, skills: [{ ...skill, id: 'b'.repeat(64) }] }, operationId)).status, 409);
   await eventually(() => f.submissions.length === 1);
   assert.deepEqual(f.submissions, [operationId]);
+});
+
+test('direct forks preserve DSH session-local turns across pages, nested forks and renames', async t => {
+  const f = await fixture(t);
+  const a = f.seed();
+  const turn = (session: string, n: number) => `dsh:${session}:turn:${n}`;
+  const sessions = ['B', 'C', 'D'];
+  f.adapter.state = async (binding, target) => ({
+    ...nativeState, runId: turn(binding.id, 105),
+    ...(target ? { terminalRunId: target, terminalStatus: 'completed' as const } : {}),
+  });
+  f.adapter.fork = async (parent, run, _title, bind) => {
+    const id = sessions.shift()!;
+    const binding = { ...parent, id, details: { inheritedRunId: turn(id, Number(run.split(':').at(-1))) } };
+    bind(binding);
+    return binding;
+  };
+  f.adapter.history = async (binding, cursor, limit = 50) => {
+    const end = Number(cursor ?? 105);
+    const start = Math.max(0, end - limit);
+    const items = Array.from({ length: end - start }, (_, i): NativeItem => ({
+      id: 'item-' + (start + i + 1), runId: turn(binding.id, start + i + 1), kind: 'assistant', text: 'synthetic', status: 'completed',
+    }));
+    return { items, olderCursor: start ? String(start) : null };
+  };
+  const url = (id: string) => '/conversations/' + id;
+  const fork = async (id: string, runId: string) => {
+    const created = await f.request(url(id) + '/fork', { method: 'POST', body: { id: randomUUID(), runId } });
+    assert.equal(created.status, 200);
+    return snapshotSchema.parse((await f.request(url(created.body.conversation.id))).body).conversation;
+  };
+  const parentRun = turn('private-native-binding', 12);
+  const b = await fork(a, parentRun);
+  const c = await fork(b.id, turn('B', 5));
+  const d = await fork(a, parentRun);
+  assert.deepEqual([b, c, d].map(row => row.title), [1, 2, 3].map(n => '<synthetic title> · 分叉 ' + n));
+  assert.deepEqual(b.fork, { sourceId: a, runId: parentRun, childRunId: turn('B', 12) });
+  assert.deepEqual(c.fork, { sourceId: b.id, runId: turn('B', 5), childRunId: turn('C', 5) });
+  assert.equal((await f.request(url(b.id) + '/manage', { method: 'POST', body: { action: 'rename', title: 'renamed' } })).status, 200);
+  const list = async (id: string) => forksSchema.parse((await f.request(url(id) + '/forks')).body).conversations;
+  assert.deepEqual((await list(a)).map(row => row.id), [d.id, b.id]);
+  assert.equal((await list(a))[1]?.title, 'renamed');
+  assert.deepEqual((await list(b.id)).map(row => row.id), [c.id]);
+  assert.deepEqual(await list(c.id), []);
+  assert.equal((await f.request(url(a) + '/forks', { authenticated: false })).status, 401);
+  assert.equal((await f.request(url(a) + '/forks?beforeId=' + c.id)).status, 400);
+  assert.equal((await f.request(url(randomUUID()) + '/forks')).status, 404);
+  const detail = snapshotSchema.parse((await f.request(url(b.id))).body);
+  assert.deepEqual(detail.conversation.fork, b.fork);
+  assert.ok(!detail.history.items.some(item => item.runId === c.fork?.runId));
+  let cursor = detail.history.olderCursor;
+  const runs: string[] = [];
+  for (let index = 0; cursor && index < 2; index++) {
+    const page = historyPageSchema.parse((await f.request(url(b.id) + '/history?cursor=' + encodeURIComponent(cursor))).body);
+    runs.push(...page.items.map(item => item.runId!));
+    cursor = page.olderCursor;
+  }
+  assert.equal(cursor, null);
+  assert.equal(runs.filter(run => run === c.fork?.runId).length, 1);
+  assert.equal(runs.filter(run => run === b.fork?.childRunId).length, 1);
 });
 
 test('workspace registration gates real HTTP and retains disk files, history and binding across removal', async t => {

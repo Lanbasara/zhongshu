@@ -1,5 +1,6 @@
 import { SubagentBackgroundMark } from './patterns/subagents.tsx';
 import { Clock } from 'lucide-react';
+import { forksSchema } from '../shared/workbench.ts';
 import { z } from 'zod';
 import { memo, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { conversationListSchema, conversationResponseSchema, conversationTitleSchema, type Conversation, type WorkbenchConfiguration } from '../shared/workbench.ts';
@@ -212,7 +213,8 @@ export const ConversationNavigation = memo(function ConversationNavigation(props
   </nav>;
 });
 
-export function ManageDialog({ conversation, workspaceLabel, csrf, close, changed, report }: {
+export function ManageDialog({ conversation, workspaceLabel, csrf, close, changed, report, onForks }: {
+  onForks?():void;
   workspaceLabel: string; conversation: Conversation; csrf: string; close(): void; changed(message: string): void; report(reason: unknown): void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -220,6 +222,14 @@ export function ManageDialog({ conversation, workspaceLabel, csrf, close, change
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [protectedSource,setProtected] = useState<boolean>();
+  useEffect(() => {
+    if (conversation.harnessId !== 'codex') return;
+    const controller = new AbortController();
+    void request('/conversations/'+conversation.id+'/forks',forksSchema,{signal:controller.signal})
+      .then(page => setProtected(!!page.conversations.length)).catch(reason => {if (!controller.signal.aborted) report(reason);});
+    return () => controller.abort();
+  },[conversation.id,conversation.harnessId,report]);
   const [deleteAttempted, setDeleteAttempted] = useState(false);
   const cancelDelete = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (confirmDelete) cancelDelete.current?.focus(); }, [confirmDelete]);
@@ -262,6 +272,7 @@ export function ManageDialog({ conversation, workspaceLabel, csrf, close, change
         ['conversation_delete_busy', 'conversation_busy', 'conversation_preparation_incomplete'].includes(code) ? '对话仍在运行、等待输入或有待核实的工作。请先停止并处理待办，核实后再删除。' :
         ['subagents_running', 'subagents_unverified'].includes(code) ? '仍有子 Agent 在运行或状态待核实。删除会同时删除它们；请等它们结束或先停止，核实后再删除。' :
         ['conversation_delete_unsupported', 'native_delete_unsupported', 'native_deletion_unavailable'].includes(code) ? '当前原生服务尚不支持完整删除。对话未被当作已删除，请配置支持删除的服务后重试。' : undefined;
+      if (code === 'conversation_has_forks') { setProtected(true); setConfirmDelete(false); }
       setError(refusal ?? '删除尚未确认完成。请重试同一段对话的删除；系统会核对并继续清理，不会另建对话。');
       if (!refusal) changed('删除尚未确认完成');
     } finally { setBusy(false); }
@@ -292,8 +303,10 @@ export function ManageDialog({ conversation, workspaceLabel, csrf, close, change
         <button type="button" disabled={busy} onClick={() => void submit('archive')}>{conversation.archived ? '恢复对话' : '归档对话'}</button>
       </div>
       {conversation.harnessId === 'codex' ? <div className="manage-archive">
-        <p>删除会清理原生对话和中书保存的内容，无法恢复。</p>
-        <button type="button" className="danger" disabled={busy} onClick={() => { setError(''); setConfirmDelete(true); }}>删除对话</button>
+        {protectedSource ? <><p>这段对话仍有直接分叉，包含已归档的分叉，暂不能删除。</p>
+          <button type="button" disabled={busy} onClick={onForks}>查看直接分叉</button></> :
+          <><p>删除会清理原生对话和中书保存的内容，无法恢复。</p>
+          <button type="button" className="danger" disabled={busy || protectedSource === undefined} onClick={() => { setError(''); setConfirmDelete(true); }}>删除对话</button></>}
       </div> : <p className="quiet">DSH 对话支持归档与恢复，不提供删除。闲置且没有待处理工作时，中书会释放观察资源。</p>}
       </>}
       {busy && <p role="status">{confirmDelete ? '正在删除并核实清理结果…' : '正在保存更改…'}</p>}

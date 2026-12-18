@@ -13,7 +13,9 @@ import type { Binding, Configuration, HarnessId, NativeItem, NativeState, Receip
 
 export type Readiness = 'preparing' | 'ready' | 'blocked';
 export type Conversation = {
-  fork?: { sourceId: string; runId: string };
+  fork?: { sourceId: string; runId: string; childRunId?: string };
+  forkRequest?: string;
+  forkPending?: boolean;
   nativePreparationId?: string;
   id: string; harnessId: HarnessId; workspaceId: string; cwd: string; title: string;
   configuration: Configuration; binding: Binding | null; readiness: Readiness;
@@ -67,7 +69,9 @@ export interface WorkbenchStore {
   resources: ReturnType<typeof createResourceStore>;
   reservePreparation(workspaceId: string, cwd: string, id: string, expectedId?: string): { preparationId: string; nativeId: string };
   completePreparation(id: string): void;
-  createConversation(input: CreateConversation, fork?: Conversation['fork']): { conversation: Conversation; created: boolean };
+  createConversation(input: CreateConversation, fork?: Conversation['fork'], preparation?: { request?: string; plan: boolean }): { conversation: Conversation; created: boolean };
+  confirmFork(id: string): void;
+  directForks(source: string, beforeId?: string): { conversations: Conversation[]; next: string | null };
   hasForks(id: string): boolean;
   abandonFirstSend(id: string, operationId: string): void;
   /**
@@ -241,12 +245,17 @@ function bindingJson(value: Binding): string {
   return json;
 }
 function conversationFromRow(row: Row): Conversation {
+  const binding = row.binding_json === null ? null : parseJson(bindingSchema, row.binding_json);
+  const inherited = binding?.details.inheritedRunId;
   return {
-    ...(row.fork_source == null ? {} : { fork: { sourceId: String(row.fork_source), runId: String(row.fork_run) } }),
+    ...(row.fork_source == null ? {} : { fork: { sourceId: String(row.fork_source), runId: String(row.fork_run),
+      ...(typeof inherited === 'string' && inherited !== row.fork_run ? { childRunId: inherited } : {}) } }),
+    ...(row.fork_request == null ? {} : { forkRequest: String(row.fork_request) }),
+    ...(row.fork_pending === 1 ? { forkPending: true } : {}),
     ...(row.native_preparation_id == null ? {} : { nativePreparationId: String(row.native_preparation_id) }),
     id: String(row.id), harnessId: parse(z.enum(['codex', 'dsh']), row.harness_id, 'corrupt_workbench_data'),
     workspaceId: String(row.workspace_id), cwd: String(row.cwd), title: String(row.title), archived: row.archived === 1,
-    configuration: parseJson(configurationSchema, row.configuration_json), binding: row.binding_json === null ? null : parseJson(bindingSchema, row.binding_json),
+    configuration: parseJson(configurationSchema, row.configuration_json), binding,
     readiness: parse(z.enum(['preparing', 'ready', 'blocked']), row.readiness, 'corrupt_workbench_data'),
     state: parseJson(nativeStateSchema, row.state_json), error: row.error === null ? null : String(row.error), createdAt: Number(row.created_at), lastActivityAt: Number(row.last_activity_at ?? row.created_at),
     ...(row.abandoned_first_operation_id == null ? {} : { abandonedFirstOperationId: parse(uuid, row.abandoned_first_operation_id, 'corrupt_workbench_data') }),
@@ -382,11 +391,28 @@ export function createWorkbenchStore(db: DatabaseSync, options: { now?: () => nu
     hasForks(id) {
       return !!db.prepare('SELECT 1 FROM workbench_conversations WHERE fork_source=? LIMIT 1').get(parse(uuid,id));
     },
-    createConversation(value, fork) {
+    directForks(source, beforeId) {
+      requireConversation(parse(uuid, source));
+      const before = beforeId ? db.prepare('SELECT fork_number FROM workbench_conversations WHERE id=? AND fork_source=?')
+        .get(parse(uuid, beforeId), source) : undefined;
+      if (beforeId && !before) throw new StoreError('invalid_cursor', 400);
+      const rows = db.prepare('SELECT * FROM workbench_conversations WHERE fork_source=? AND fork_number<? ORDER BY fork_number DESC LIMIT 101')
+        .all(source, before ? Number(before.fork_number) : Number.MAX_SAFE_INTEGER);
+      return { conversations: rows.slice(0,100).map(conversationFromRow), next: rows.length > 100 ? String(rows[99]!.id) : null };
+    },
+    confirmFork(id) {
+      mutate(changed => {
+        const child = requireConversation(id);
+        if (!child.fork || !child.binding) throw new StoreError('fork_unconfirmed', 409);
+        db.prepare('UPDATE workbench_conversations SET fork_pending=0 WHERE id=?').run(id);
+        changed(id);
+      });
+    },
+    createConversation(value, fork, preparation) {
       const input = parse(createConversationSchema.extend({ automationId: z.string().min(1).max(240).optional() }), value);
       if (fork) parse(z.object({ sourceId: uuid, runId: identifier }).strict(), fork);
       const creationDigest = digest([input.harnessId, input.workspaceId, input.cwd, input.configuration.modelId, input.configuration.permissionId,
-        ...(fork ? ['fork', fork.sourceId, fork.runId] : []),
+        ...(fork ? ['fork', fork.sourceId, fork.runId, ...(preparation?.request ? [preparation.request] : [])] : []),
         ...(input.configuration.reasoningEffort === undefined ? [] : [input.configuration.reasoningEffort]), ...(input.preparationId ? ['prepared', input.preparationId] : []),
         // Appended only when chosen, so digests of conversations created before presets stay the same (ADR 0017).
         ...(input.configuration.agentPreset === undefined ? [] : ['preset', input.configuration.agentPreset]), ...(input.automationId ? ['automation', input.automationId] : [])]);
@@ -430,6 +456,8 @@ export function createWorkbenchStore(db: DatabaseSync, options: { now?: () => nu
           readiness,state_json,created_at,automation_id,fork_source,fork_run,fork_number) VALUES(?,?,?,?,?,?,?,'preparing',?,?,?,?,?,?)`).run(input.id, input.harnessId, input.workspaceId,
           input.cwd, title, JSON.stringify(input.configuration), creationDigest, JSON.stringify(initial), now(), input.automationId ?? null,
           fork?.sourceId ?? null, fork?.runId ?? null, ordinal);
+        if (fork && preparation) db.prepare('UPDATE workbench_conversations SET fork_request=?,fork_pending=1,plan_mode=? WHERE id=?')
+          .run(preparation.request ?? null, Number(preparation.plan), input.id);
         db.prepare('UPDATE workbench_conversations SET last_activity_at=created_at WHERE id=?').run(input.id);
         if (nativePreparationId) db.prepare('UPDATE workbench_conversations SET native_preparation_id=? WHERE id=?').run(nativePreparationId,input.id);
         changed(input.id);
@@ -619,9 +647,9 @@ export function createWorkbenchStore(db: DatabaseSync, options: { now?: () => nu
       return mutate(changed => {
         const conversation = requireConversation(id);
         if (change.readiness === 'ready' && !conversation.binding) throw new StoreError('native_binding_required', 409);
-        const readiness = change.readiness ?? conversation.readiness;
+        const readiness = conversation.forkPending && change.readiness === 'ready' ? conversation.readiness : change.readiness ?? conversation.readiness;
         const state = change.state ?? conversation.state;
-        const error = change.error === undefined ? conversation.error : change.error;
+        const error = change.error === undefined || (conversation.forkPending && change.error === null) ? conversation.error : change.error;
         if (readiness === conversation.readiness && JSON.stringify(state) === JSON.stringify(conversation.state) && error === conversation.error) return conversation;
         db.prepare('UPDATE workbench_conversations SET readiness=?,state_json=?,error=? WHERE id=?').run(readiness, JSON.stringify(state), error, id);
         // A native run Zhongshu did not start, such as an automation delivery, is new activity: the conversation moves up

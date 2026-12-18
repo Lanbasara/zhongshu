@@ -14,7 +14,7 @@ import { nativeSkill, resolveSkillInput, skillOptions, type NativeSkill } from '
 const configuration = z.object({ modelId: nativeId, permissionId: nativeId, reasoningEffort: z.string().min(1).max(240).optional() });
 const workspace = z.string().min(1).max(4096).refine(path => isAbsolute(path) && normalize(path) === path && !path.includes('\0'));
 const titleSchema = z.string().min(1).max(200).refine(value => Buffer.byteLength(value) <= 200);
-const bindingSchema = z.object({ id: nativeId, cwd: workspace, configuration, details: z.object({ version: z.literal(1), approvalPolicy: z.enum(['never', 'on-request']), title: titleSchema.optional() }) });
+const bindingSchema = z.object({ id: nativeId, cwd: workspace, configuration, details: z.object({ version: z.literal(1), approvalPolicy: z.enum(['never', 'on-request']), title: titleSchema.optional(), inheritedRunId: nativeId.optional() }) });
 /** ADR 0016: full access never asks; every other permission asks when the agent needs more. Fixed at creation. */
 const approvalPolicyFor = (permissionId: string) => permissionId === ':danger-full-access' ? 'never' as const : 'on-request' as const;
 const operationSchema = z.object({ id: nativeId, text: z.string().max(256_000), skills: inputFields.skills, imageData: z.array(z.object({ mediaType: imageSchema.shape.mediaType, data: z.string().max(base64Length(imageUploadLimit)) })).max(imageCountLimit).optional() }).refine(v => v.text.trim() || v.imageData?.length);
@@ -434,14 +434,40 @@ class CodexAdapter implements HarnessAdapter {
     return this.startThread(selected, onBound);
   }
 
-  async fork(source: Binding, runId: string, title: string, onBound: (binding: Binding) => void): Promise<Binding> {
+  async forkPoints(input: Binding, ids: string[]) {
+    const binding = parse(bindingSchema, input);
+    const remaining = new Set(ids);
+    const points: import('../../shared/workbench.ts').ForkPoints['points'] = [];
+    let latestRunId: string | undefined;
+    const cursors = new Set<string>();
+    const deadline = performance.now() + 5000;
+    let next: string | undefined;
+    do {
+      const page = parse(z.object({ data: z.array(turn).max(100), nextCursor: cursor.nullable() }), await this.rpc.request('thread/turns/list', {
+        threadId: binding.id, limit: 100, sortDirection: 'desc', itemsView: 'notLoaded', ...(next ? { cursor: next } : {}),
+      }));
+      for (const value of page.data) {
+        const requested = remaining.delete(value.id);
+        if (value.status === 'inProgress') continue;
+        if (!latestRunId || requested) points.push({runId:value.id, status:value.status});
+        latestRunId ??= value.id;
+      }
+      if (!page.nextCursor || cursors.has(page.nextCursor)) break;
+      cursors.add(page.nextCursor); next = page.nextCursor;
+    } while ((!latestRunId || remaining.size) && performance.now() < deadline);
+    return { latestRunId, points };
+  }
+
+  async fork(source: Binding, runId: string, title: string, onBound: (binding: Binding) => void, options?: Parameters<NonNullable<HarnessAdapter['fork']>>[4]): Promise<Binding> {
     const parent = parse(bindingSchema, source);
-    return this.startThread({ cwd: parent.cwd, configuration: parent.configuration, title: parse(titleSchema, title) }, onBound,
-      { threadId: parent.id, lastTurnId: parse(nativeId, runId), approvalPolicy: parent.details.approvalPolicy });
+    const choice = options?.configuration ?? parent.configuration;
+    const approvalPolicy = choice.permissionId === parent.configuration.permissionId ? parent.details.approvalPolicy : approvalPolicyFor(choice.permissionId);
+    return this.startThread({ cwd: parent.cwd, configuration: choice, title: parse(titleSchema, title) }, onBound,
+      { threadId: parent.id, lastTurnId: parse(nativeId, runId), approvalPolicy, status:options?.status ?? 'completed' });
   }
 
   private async startThread(selected: { cwd: string; configuration: Configuration; title?: string }, onBound: (binding: Binding) => void,
-    fork?: { threadId: string; lastTurnId: string; approvalPolicy: string }): Promise<Binding> {
+    fork?: { threadId: string; lastTurnId: string; approvalPolicy: string; status: NativeState['terminalStatus'] }): Promise<Binding> {
     const approvalPolicy = fork?.approvalPolicy ?? approvalPolicyFor(selected.configuration.permissionId);
     const config = { ...this.workspaceToolConfig(selected.configuration.permissionId),
       ...(selected.configuration.reasoningEffort ? { model_reasoning_effort: selected.configuration.reasoningEffort } : {}) };
@@ -471,7 +497,8 @@ class CodexAdapter implements HarnessAdapter {
         const latest = parse(z.object({ data: z.array(turn).max(1) }), await this.rpc.request('thread/turns/list', {
           threadId: binding.id, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded',
         })).data[0];
-        if (latest?.id !== fork.lastTurnId || latest.status !== 'completed') throw new HarnessError('fork_identity_mismatch');
+        if (latest?.id !== fork.lastTurnId || latest.status !== fork.status) throw new HarnessError('fork_identity_mismatch');
+        binding.details.inheritedRunId = fork.lastTurnId;
       }
       try { onBound(binding); } catch (error) {
         if (fork && error instanceof HarnessError && error.code === 'fork_identity_mismatch') throw error;
@@ -543,6 +570,7 @@ class CodexAdapter implements HarnessAdapter {
       if (status.type === 'active') return { ...common, status: status.activeFlags?.length ? 'waiting' : 'running' };
       if (status.type === 'systemError') return { ...common, status: 'failed', reason: 'codex_native_failure' };
       if (status.type !== 'idle' || latest?.status === 'inProgress') return { ...common, status: 'unknown', reason: 'codex_state_unconfirmed' };
+      if (latest && latest.id === binding.details.inheritedRunId) return { ...common, status:'idle' };
       if (latest?.status === 'interrupted') return { ...common, status: 'interrupted', runId: latest.id };
       if (latest?.status === 'failed') return { ...common, status: 'failed', runId: latest.id };
       return { ...common, status: 'idle' };

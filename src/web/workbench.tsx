@@ -17,7 +17,7 @@ import { WorkbenchSearch, useAttention, type SearchActions } from './workbench-s
 import { WorkspaceReader } from './workspace-reader.tsx';
 import { useCallback, useEffect, useMemo, useLayoutEffect, useRef, useState } from 'react';
 import {
-  workbenchConfigurationSchema, conversationResponseSchema, operationResponseSchema,
+  workbenchConfigurationSchema, operationResponseSchema,
   snapshotSchema, conversationStateSchema, historyPageSchema, changeEventSchema, resetEventSchema, readyEventSchema, heartbeatEventSchema, liveEventSchema, queueViewSchema,
   type WorkbenchConfiguration, type Conversation, type WorkbenchSnapshot, type WorkbenchItem, type QueueCommand, type TurnFileSummary, type LiveCursor, type LiveEvent,
 } from '../shared/workbench.ts';
@@ -43,14 +43,16 @@ import { SubagentPanelHost, subagentDisplays, useSubagentList } from './subagent
 import { ConversationRequests } from './requests.tsx';
 import { PlanArea, PlanToolbarToggle, usePlan } from './plan.tsx';
 import { onNotificationOpen, setBadge } from './push-client.ts';
-import { navigation as pageHistory, parseRoute, routeHash, useBackDismiss, type Route } from './navigation.ts';
+import { forkLocation, navigation as pageHistory, parseRoute, routeHash, useBackDismiss, type Route } from './navigation.ts';
 import { AccountBanner, useAccounts } from './harness-accounts.tsx';
+import { useForks } from './forks.tsx';
 
 const failures: Record<string, string> = {
-  fork_source_unavailable: '当前只能从空闲且配置已核实的 Codex 对话分叉。',
-  fork_turn_unavailable: '无法确认所选轮次已正常完成，请刷新后重新选择。',
-  fork_rejected: 'Codex 拒绝了这次分叉，请检查所选轮次。',
-  fork_identity_mismatch: 'Codex 返回的来源或轮末不匹配，已拒绝这次分叉。',
+  fork_source_unavailable: '原对话或配置暂时无法核实，请刷新状态。',
+  fork_turn_unavailable: '无法确认所选轮次已结束。可刷新状态或手动选择其他已结束的轮次。',
+  fork_rejected: '原生服务拒绝从这一轮分叉。可手动选择其他已结束的轮次。',
+  fork_identity_mismatch: '原生服务返回的来源或轮末不匹配，已拒绝这次分叉。',
+  fork_configuration_mismatch: '无法核实分叉配置，已暂停发送。请检查原生连接和配置后重新核对。',
   fork_unconfirmed: '分叉结果待核实，请先在对话列表查看进度，避免重复创建。',
   conversation_archived: '这段对话已归档，请恢复后继续。',
   workspace_execution_blocked: '工作区正在维护，请先恢复 Agent。',
@@ -143,7 +145,7 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
   const [snapshot, setSnapshot] = useState<WorkbenchSnapshot>();
   const [pages, setPages] = useState<Page[]>([]);
   /** Cursors of pages dropped from the newer end, nearest last; empty means the window ends at the latest page. */
-  const [newer, setNewer] = useState<(string | null)[]>([]);
+  const [newer, setNewer] = useState<{ cursor: string | null; firstRun?: string }[]>([]);
   const items = useMemo(() => pageItems(pages), [pages]);
   const [draft, setDraft] = useState<Draft>({ text: '' });
   const [creating, setCreating] = useState<DraftPage | undefined>(() => opened.kind === 'draft' ? { id: opened.id } : undefined);
@@ -164,8 +166,13 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
   const [lingeredUnknown, setLingeredUnknown] = useState<string>();
   const pagesRef = useRef(pages); pagesRef.current = pages;
   const newerRef = useRef(newer); newerRef.current = newer;
-  const loadingOlderRef = useRef(false);
-  const loadingNewerRef = useRef(false);
+  // An older read and a newer read both replace the window. Only one may own it at a time.
+  const paging = useRef<AbortController | undefined>(undefined);
+  const cancelPaging = useCallback(() => {
+    paging.current?.abort();
+    paging.current = undefined;
+    setLoadingOlder(false); setLoadingNewer(false);
+  }, []);
   const windowed = newer.length > 0;
   const selectedRef = useRef(selected); selectedRef.current = selected;
   const snapshotRef = useRef(snapshot); snapshotRef.current = snapshot;
@@ -262,7 +269,7 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
         if (joined) setPages(trimOldest(joined));
         else if (atBottom.current || !current.length) setPages([latestPage]);
         // The reader is in older content and new output no longer touches the window: keep it and offer the way back.
-        else setNewer([null]);
+        else setNewer([{ cursor: null }]);
       }
       reconcilePending(id, result);
     } catch (reason) {
@@ -331,13 +338,14 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
     return () => { alive.current = false; configurationSerial.current++; generation.current++; viewController.current?.abort(); if (refreshTimer.current) clearTimeout(refreshTimer.current); if (listTimer.current) clearTimeout(listTimer.current); if (attentionTimer.current) clearTimeout(attentionTimer.current); };
   }, []);
   useEffect(() => {
+    cancelPaging(); anchor.current = null;
     generation.current++; requestSerial.current++; viewController.current?.abort(); viewController.current = new AbortController();
     setSnapshot(undefined); snapshotRef.current = undefined; liveView.current = undefined; liveLog.current = []; stateRevision.current = 0; pendingScope.current = undefined; setPages([]); setNewer([]); pagesRef.current = []; newerRef.current = []; setUnavailableFiles(new Set()); setError(''); setMoreOutput(false); atBottom.current = true;
     const next = selected ? readDraft(selected) : { text: '' }; draftRef.current = next; setDraft(next);
     if (selected) { setUnavailableNotice(''); void loadRef.current(selected, true); }
     const notice = arrivalNotice.current; arrivalNotice.current = undefined;
     if (notice && notice.id === selected) setError(notice.message);
-    return () => viewController.current?.abort();
+    return () => { viewController.current?.abort(); paging.current?.abort(); };
   }, [selected]);
   // Reading means the conversation is on screen: Settings and Archive cover it, so they release the lease (unread rule).
   const readingId = view ? undefined : selected;
@@ -457,29 +465,19 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
     else if (atBottom.current) { node.scrollTop = node.scrollHeight; setMoreOutput(false); }
     else setMoreOutput(true);
   }, [pages, snapshot?.history.liveItems]);
-  const showConversation = useCallback((id: string) => { setSelected(id); setCreating(undefined); setView(undefined); setNavigation(false); }, []);
-  const choose = useCallback((id: string) => { pageHistory.page(routeHash({ kind: 'conversation', id }), 'push'); showConversation(id); }, [showConversation]);
-  const [forking, setForking] = useState<string>();
-  const forkPending = useRef(false);
-  const fork = useCallback(async (runId: string) => {
-    if (!selected || forkPending.current) return;
-    const gen = generation.current;
-    forkPending.current = true;
-    setForking(runId); setError('');
-    try {
-      const { conversation: child } = await request(`/conversations/${selected}/fork`, conversationResponseSchema,
-        { csrf, body: { id: crypto.randomUUID(), runId } });
-      if (alive.current && selectedRef.current === selected && gen === generation.current) choose(child.id);
-    } catch (error) {
-      if (alive.current && selectedRef.current === selected && gen === generation.current) {
-        if (error instanceof RequestError) report(error);
-        else setError(failures.fork_unconfirmed!);
-      }
-    } finally {
-      forkPending.current = false;
-      if (alive.current) { setForking(undefined); refreshList(value => value + 1); }
+  const [targetTurn, setTargetTurn] = useState(opened.kind === 'conversation' ? opened.turn : undefined);
+  const [locating, setLocating] = useState(!!targetTurn);
+  const showConversation = useCallback((id: string, turn?: string) => {
+    cancelPaging();
+    // A different anchor in this same conversation can be newer than the entire retained window.
+    if (id === selectedRef.current && newerRef.current.length) {
+      setPages([]); setNewer([]); atBottom.current = true;
+      void loadRef.current(id, true);
     }
-  }, [selected, csrf, choose, report]);
+    setTargetTurn(turn); setLocating(!!turn);
+    setSelected(id); setCreating(undefined); setView(undefined); setNavigation(false);
+  }, [cancelPaging]);
+  const choose = useCallback((id: string) => { pageHistory.page(routeHash({ kind: 'conversation', id }), 'push'); showConversation(id); }, [showConversation]);
   /** A draft that became a conversation takes over the draft's entry, so back does not return to an empty draft. */
   const adoptConversation = useCallback((id: string) => { pageHistory.page(routeHash({ kind: 'conversation', id }), 'replace'); showConversation(id); }, [showConversation]);
   const showDraft = useCallback((page: DraftPage) => { setUnavailableNotice(''); setSelected(undefined); setCreating(page); setView(undefined); setReader(false); setNavigation(false); }, []);
@@ -533,6 +531,10 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
         const reason = result.operation.reason;
         setError(reason ? describe(reason, '操作结果待核实，任务不会自动重发。') : '操作结果待核实。');
       }
+      if (targetTurn) {
+        cancelPaging(); setTargetTurn(undefined); setLocating(false);
+        pageHistory.page(routeHash({ kind: 'conversation', id }), 'replace');
+      }
       atBottom.current = true;
       // The sent message arrives on the live stream and with the next history change; only the operation state is read now.
       // A reader in older content still needs the full read that brings the window back to the latest page (ADR 0020).
@@ -573,36 +575,53 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
     try { await request(`/conversations/${selected}/reconcile`, snapshotSchema, { csrf, body: {} }); await load(selected); setError(''); }
     catch (reason) { report(reason); }
   };
-  const backToLatest = () => { if (!selected) return; atBottom.current = true; void load(selected, true); };
+  const backToLatest = () => {
+    if (!selected) return;
+    cancelPaging(); setLocating(false); setTargetTurn(undefined);
+    pageHistory.page(routeHash({ kind: 'conversation', id: selected }), 'replace');
+    atBottom.current = true; void load(selected, true);
+  };
   /** Prepend one older native page; beyond the window limit, pages leave from the newer end with their cursors. */
   const older = async () => {
     const cursor = pagesRef.current[0]?.olderCursor;
-    if (!selected || !cursor || loadingOlderRef.current) return;
-    const id = selected; const gen = generation.current; loadingOlderRef.current = true; setLoadingOlder(true);
+    if (!selected || !cursor || paging.current) return;
+    const id = selected; const controller = new AbortController();
+    paging.current = controller; setLoadingOlder(true);
     try {
-      const result = await request(`/conversations/${id}/history?cursor=${encodeURIComponent(cursor)}`, historyPageSchema, { signal: viewController.current?.signal });
-      if (!alive.current || gen !== generation.current || pagesRef.current[0]?.olderCursor !== cursor) return;
-      keepAnchor(); atBottom.current = false;
+      const result = await request(`/conversations/${id}/history?cursor=${encodeURIComponent(cursor)}`, historyPageSchema, { signal: controller.signal });
+      if (!alive.current || controller.signal.aborted || pagesRef.current[0]?.olderCursor !== cursor) return;
+      if (result.olderCursor && (result.olderCursor === cursor || pagesRef.current.some(page => page.cursor === result.olderCursor))) {
+        throw new RequestError('history_cursor_invalid');
+      }
+      if (!locating) keepAnchor();
+      atBottom.current = false;
       const { pages: next, dropped } = prependOlder(pagesRef.current, preparePage(cursor, result.items, result.olderCursor, result.turnFiles));
-      if (dropped.length) setNewer(stack => [...stack, ...dropped]);
+      if (dropped.length) {
+        // Keep just the adjoining run identity to distinguish a page cut inside a turn from a real end.
+        const removed = pagesRef.current.slice(-dropped.length).reverse();
+        const edges = removed.map(page => ({ cursor: page.cursor, firstRun: page.items[0]?.runId }));
+        setNewer(stack => [...stack, ...edges]);
+      }
       setPages(next);
     } catch (reason) {
-      if (gen !== generation.current) return;
-      if (reason instanceof RequestError && reason.code === 'history_cursor_invalid') { setError(failures.history_cursor_invalid!); backToLatest(); }
+      if (controller.signal.aborted) return;
+      if (reason instanceof RequestError && reason.status === 401) report(reason);
+      else if (locating) { setLocating(false); setError('无法读取来源轮次，请刷新后重试。'); }
+      else if (reason instanceof RequestError && reason.code === 'history_cursor_invalid') { setError(failures.history_cursor_invalid!); backToLatest(); }
       else report(reason);
-    } finally { loadingOlderRef.current = false; if (alive.current) setLoadingOlder(false); }
+    } finally { if (paging.current === controller && alive.current) cancelPaging(); }
   };
   /** Re-read the nearest page dropped from the newer end; at the latest page the window returns to live output. */
   const loadNewer = async () => {
     const stack = newerRef.current;
-    if (!selected || !stack.length || loadingNewerRef.current) return;
-    const id = selected; const gen = generation.current; const cursor = stack.at(-1)!;
-    loadingNewerRef.current = true; setLoadingNewer(true);
+    if (!selected || !stack.length || paging.current || locating) return;
+    const id = selected; const controller = new AbortController(); const { cursor } = stack.at(-1)!;
+    paging.current = controller; setLoadingNewer(true);
     try {
       let page: Page;
       if (cursor === null) {
-        const result = await request(`/conversations/${id}`, snapshotSchema, { signal: viewController.current?.signal });
-        if (!alive.current || gen !== generation.current || newerRef.current.at(-1) !== cursor) return;
+        const result = await request(`/conversations/${id}`, snapshotSchema, { signal: controller.signal });
+        if (!alive.current || controller.signal.aborted || newerRef.current !== stack) return;
         if (snapshotRef.current && result.revision < snapshotRef.current.revision) return;
         adoptSnapshot(result);
         page = preparePage(null, result.history.items, result.history.olderCursor, result.turnFiles);
@@ -610,17 +629,17 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
         // Output may have moved past the dropped latest page; then the latest page starts a new window.
         if (result.history.error || !touchesWindow(pagesRef.current, page)) { backToLatest(); return; }
       } else {
-        const result = await request(`/conversations/${id}/history?cursor=${encodeURIComponent(cursor)}`, historyPageSchema, { signal: viewController.current?.signal });
-        if (!alive.current || gen !== generation.current || newerRef.current.at(-1) !== cursor) return;
+        const result = await request(`/conversations/${id}/history?cursor=${encodeURIComponent(cursor)}`, historyPageSchema, { signal: controller.signal });
+        if (!alive.current || controller.signal.aborted || newerRef.current !== stack) return;
         page = preparePage(cursor, result.items, result.olderCursor, result.turnFiles);
       }
       keepAnchor();
       setPages(appendNewer(pagesRef.current, page)); setNewer(stack.slice(0, -1));
     } catch (reason) {
-      if (gen !== generation.current) return;
+      if (controller.signal.aborted) return;
       if (reason instanceof RequestError && reason.code === 'history_cursor_invalid') { setError(failures.history_cursor_invalid!); backToLatest(); }
       else report(reason);
-    } finally { loadingNewerRef.current = false; if (alive.current) setLoadingNewer(false); }
+    } finally { if (paging.current === controller && alive.current) cancelPaging(); }
   };
   const olderRef = useRef(older); olderRef.current = older;
   const newerLoadRef = useRef(loadNewer); newerLoadRef.current = loadNewer;
@@ -670,6 +689,26 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
     return items.map(item => live.find(current => current.id === item.id) ?? item)
       .concat(live.filter(item => !items.some(saved => saved.id === item.id)));
   }, [items, liveItems, windowed]);
+  const forks = useForks({conversation:conversation?.id === readingId ? conversation : undefined,visible,
+    enabled:!!readingId && usable,csrf,catalogs:configuration?.harnesses ?? [],choose,report,error:setError,refresh:refreshNavigation});
+  const goToSource = useCallback(() => {
+    if (!conversation?.fork || conversation.id !== selectedRef.current) return;
+    const { source } = forkLocation(conversation.fork);
+    pageHistory.page(routeHash(source), 'push');
+    showConversation(source.id, source.turn);
+  }, [conversation?.fork, conversation?.id, showConversation]);
+  useEffect(() => {
+    if (!locating || !targetTurn || !readingId || conversation?.id !== readingId || loadingOlder || !pages.length) return;
+    const target = scroll.current?.querySelector<HTMLElement>(`[data-turn-end="${CSS.escape(targetTurn)}"]`);
+    if (target) {
+      atBottom.current = false; setMoreOutput(false);
+      target.focus({ preventScroll: true }); target.scrollIntoView({ block: 'center' });
+      setLocating(false);
+    } else if (pages[0]?.olderCursor) void olderRef.current();
+    else if (snapshot?.history.loaded || snapshot?.history.error) {
+      setLocating(false); setError('无法定位原对话的这一轮，请核对来源历史。');
+    }
+  }, [locating, targetTurn, readingId, conversation?.id, pages, loadingOlder, snapshot?.history.loaded, snapshot?.history.error]);
   const turnFiles = useMemo(() => {
     const summaries = new Map<string, TurnFileSummary>();
     for (const item of items) if (item.turnFiles) summaries.set(item.turnFiles.runId, item.turnFiles);
@@ -799,9 +838,9 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
   /** The page this state shows, to tell a real page change from a step over an overlay entry. */
   const currentRoute: Route = view === 'settings' ? { kind: 'settings', tab: settingsTab } : view === 'schedule' ? { kind: 'schedule', tab: scheduleTab }
     : view === 'archive' ? { kind: 'archive' } : creating ? { kind: 'draft', id: creating.id }
-    : selected ? { kind: 'conversation', id: selected } : { kind: 'home' };
+    : selected ? { kind: 'conversation', id: selected, turn:targetTurn } : { kind: 'home' };
   const showRoute = (route: Route) => {
-    if (route.kind === 'conversation') { showConversation(route.id); if (route.notice) setPendingNotice(route.notice); }
+    if (route.kind === 'conversation') { showConversation(route.id,route.turn); if (route.notice) setPendingNotice(route.notice); }
     else if (route.kind === 'draft') showDraft({ id: route.id });
     else if (route.kind === 'new') startDraft(route.workspaceId, 'replace');
     else if (route.kind === 'schedule') showSchedule(scheduleTabs.find(tab => tab.id === route.tab)?.id ?? 'calendar');
@@ -869,6 +908,7 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
     {searchButton}
     {!view && !narrow && <IconButton label="打开工作区文件" tooltip="工作区文件" aria-expanded={reader} disabled={!configuration?.workspaces.length} onClick={openFiles}><FolderOpen size={16}/></IconButton>}
     {conversationView && conversation && <Menu label="对话操作" trigger={<MoreHorizontal size={17}/>} align="end">
+      {forks.menu}
       {narrow && <MenuItem disabled={!configuration?.workspaces.length} onSelect={openFiles}><FolderOpen size={15}/>打开工作区文件</MenuItem>}
       <MenuItem onSelect={() => setManaging(conversation)}><Pencil size={15}/>{manageLabel(conversation)}</MenuItem>
       <MenuItem onSelect={() => { scheduleRefresh(); refreshConfiguration(); }}><RefreshCw size={15}/>重新连接并刷新状态</MenuItem>
@@ -928,11 +968,12 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
           const node = scroll.current!; const remaining = node.scrollHeight - node.scrollTop - node.clientHeight;
           atBottom.current = remaining < 80 && !newerRef.current.length; if (atBottom.current) setMoreOutput(false);
           // Scrolling near either edge keeps reading native pages, without a fixed history limit.
+          if (locating) return;
           if (node.scrollTop < 400 && pagesRef.current[0]?.olderCursor) void olderRef.current();
           if (newerRef.current.length && remaining < 400) void newerLoadRef.current();
         }}>
           <div className="message-column">
-            {pages[0]?.olderCursor && <button className="load-history" disabled={loadingOlder} onClick={() => void older()}>{loadingOlder ? '正在读取…' : '查看更早的内容'}</button>}
+            {pages[0]?.olderCursor && <button className="load-history" disabled={locating || loadingOlder || loadingNewer} onClick={() => void older()}>{loadingOlder ? '正在读取…' : '查看更早的内容'}</button>}
             {snapshot && pages.length > 0 && !pages[0]!.olderCursor && items.length > 0 && <p className="history-note">这是对话的开头。</p>}
             {windowed && <p className="history-note">正在阅读较早的内容。<button className="text-button" onClick={backToLatest}>回到最新内容</button></p>}
             {snapshot?.history.error && <p className="history-note" role="status">{historyNotes[snapshot.history.error] ?? failures[snapshot.history.error] ?? historyNotes.native_history_unavailable}<button className="text-button" onClick={() => { if (selected) void load(selected); }}>重试</button></p>}
@@ -942,17 +983,23 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
               <Transcript items={visible} conversation={selected} onQuote={quote} turnFiles={turnFiles} renderCollaboration={collaboration}
                 activeRun={running ? conversation?.state.runId : undefined} activeFile={readerTarget?.runId !== undefined && readerTarget.conversationId === selected ? { runId: readerTarget.runId, path: readerTarget.path } : undefined}
                 runState={transcriptRunState}
-                onFork={usable && ready && conversation?.harnessId === 'codex' && conversation.state.status === 'idle' && !queueing ? fork : undefined}
-                forking={forking} hasNewer={windowed}
+                onFork={usable ? forks.start : undefined} divider={conversation?.fork && forkLocation(conversation.fork).divider} onOrigin={goToSource}
+                forking={forks.submitting} locked={forks.locked} points={forks.points} nextRun={newer.at(-1)?.firstRun}
                 workspaceUnavailable={workspaceRemoved} unavailableFiles={unavailableFiles} onOpenFile={openTurnFile} {...(workspaceRemoved ? {} : { onOpenLink: openLinkedFile })}/>
             </AutomationTitles.Provider>
-            {windowed && <button className="load-history" disabled={loadingNewer} onClick={() => void loadNewer()}>{loadingNewer ? '正在读取…' : '查看更新的内容'}</button>}
+            {windowed && <button className="load-history" disabled={locating || loadingNewer || loadingOlder} onClick={() => void loadNewer()}>{loadingNewer ? '正在读取…' : '查看更新的内容'}</button>}
           </div>
         </div>
         <div className="composer-region">
-          {moreOutput && <button className="new-output" aria-label="有新内容，回到底部" onClick={() => { atBottom.current = true; if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight; setMoreOutput(false); }}>↓ 有新内容</button>}
+          {moreOutput && !locating && <button className="new-output" aria-label="有新内容，回到底部" onClick={() => {
+            if (targetTurn || windowed) backToLatest();
+            else if (scroll.current) { atBottom.current = true; scroll.current.scrollTop = scroll.current.scrollHeight; }
+            setMoreOutput(false);
+          }}>↓ 有新内容</button>}
           {workspaceRemoved && <p className="state-notice">{failures.workspace_removed}</p>}
-          {conversation?.fork && <p className="state-notice">此分叉与原对话共享当前工作区文件，文件不会随分叉回退。</p>}
+          {locating && <p className="state-notice" role="status">正在定位来源轮次… <button className="text-button" onClick={backToLatest}>取消定位</button></p>}
+          {forks.recovery}
+          {conversation?.fork && <p className="state-notice">共用当前工作区，文件不会回退，同时写入可能冲突。<button className="text-button" onClick={goToSource}>查看来源</button></p>}
           {conversation?.state.status === 'interrupted' && <p className="state-notice">本轮已中断。此前启动的后台工具可能仍在运行，已经产生的改动不会撤销。</p>}
           {conversation?.state.status === 'interrupted' && !!conversation.subagents?.running && <p className="state-notice" role="status">
             主 Agent 已停止，仍有 {conversation.subagents.running} 个子 Agent 在运行。{conversation.harnessId === 'dsh' && '它们完成后，DSH 可能让主 Agent 自动继续工作。'}
@@ -995,7 +1042,8 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
     </WorkbenchFrame>
     {!view && narrow && subagentHost}
     <WorkbenchSearch open={searching} onOpenChange={setSearching} configuration={configuration} attention={attention?.conversations} actions={searchActions} csrf={csrf}/>
-    {managing && <ManageDialog conversation={managing} workspaceLabel={configuration?.workspaces.find(w => w.id === managing.workspaceId)?.label ?? configuration?.removedWorkspaces?.find(w => w.id === managing.workspaceId)?.label ?? '未登记工作区'}
+    {forks.dialogs}
+    {managing && <ManageDialog conversation={managing} onForks={() => {forks.list(managing);setManaging(undefined);}} workspaceLabel={configuration?.workspaces.find(w => w.id === managing.workspaceId)?.label ?? configuration?.removedWorkspaces?.find(w => w.id === managing.workspaceId)?.label ?? '未登记工作区'}
       csrf={csrf} close={() => setManaging(undefined)} changed={message => { pushToast({ title: message }); refreshNavigation(); }} report={report}/>}
     {continuing && <ContinueDrafts drafts={continuing} workspaces={configuration?.workspaces ?? []} onClose={() => setContinuing(undefined)} onOpen={id => { setContinuing(undefined); openDraft({ id }); }}/>}
     {pickingFile && selected && !workspaceRemoved && <FilePicker conversation={selected} onClose={() => setPickingFile(false)} onSelect={(reference: MessageReference) => { const next = { ...draft, text: draft.text.endsWith('@') ? draft.text.slice(0,-1) : draft.text, references: [...(draft.references ?? []), reference].slice(0,8) }; updateDraft(next); }}/ >}

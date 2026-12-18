@@ -3,7 +3,9 @@ import { Streamdown, defaultRemarkPlugins } from 'streamdown';
 import { code } from '@streamdown/code';
 import { cjk } from '@streamdown/cjk';
 import { Check, ClipboardList, Clock, Copy, FileText, GitFork, Info, Quote, X, ImageIcon } from 'lucide-react';
-import type { TurnFileSummary, WorkbenchItem } from '../shared/workbench.ts';
+import type { ForkPoints, TurnFileSummary, WorkbenchItem } from '../shared/workbench.ts';
+import { ChevronDown } from 'lucide-react';
+import { Menu, MenuItem } from './ui/controls.tsx';
 import type { MessageReference, ImageAttachment } from '../shared/content.ts';
 import { referenceSchema } from '../shared/content.ts';
 import { markedWorkspacePath, workspaceImages, workspaceLinks } from './markdown.ts';
@@ -68,7 +70,7 @@ export function Message({ item, conversation, onQuote, onOpenLink, forkAction }:
   }), [conversation, item.id, onOpenLink]);
   function quote() {
     const selection = window.getSelection();
-    const text = selection?.anchorNode && ref.current?.contains(selection.anchorNode) ? selection.toString() : '';
+    const text = selection?.anchorNode && ref.current?.contains(selection.anchorNode) && ref.current.contains(selection.focusNode) ? selection.toString() : '';
     if (text.trim()) onQuote({ type: 'quote', itemId: item.id, text: text.slice(0,8000) });
     else { setQuoteHint(true); setTimeout(() => setQuoteHint(false),3000); }
   }
@@ -125,10 +127,12 @@ export function ToolGroup({ items, runState, lastOfRun }: { items: WorkbenchItem
 }
 
 /** Group tools without reordering text or merging actions from separate native turns. */
-export const Transcript = memo(function Transcript({ items, conversation, onQuote, turnFiles, activeRun, activeFile, unavailableFiles, workspaceUnavailable, onOpenFile, onOpenLink, renderCollaboration, runState, onFork, forking, hasNewer }: {
-  onFork?(runId: string): void;
+export const Transcript = memo(function Transcript({ items, conversation, onQuote, turnFiles, activeRun, activeFile, unavailableFiles, workspaceUnavailable, onOpenFile, onOpenLink, renderCollaboration, runState, onFork, forking, nextRun, points, locked, divider, onOrigin }: {
+  onFork?(runId: string, edit?:boolean): void;
+  points?:ForkPoints['points']; locked?:boolean;
+  divider?: string; onOrigin?(): void;
   forking?: string;
-  hasNewer?: boolean;
+  nextRun?: string;
   items: WorkbenchItem[]; conversation: string; onQuote(reference: MessageReference): void;
   turnFiles?: ReadonlyMap<string, TurnFileSummary>; activeRun?: string; activeFile?: { runId: string; path: string };
   unavailableFiles?: ReadonlySet<string>; workspaceUnavailable?: boolean;
@@ -163,18 +167,29 @@ export const Transcript = memo(function Transcript({ items, conversation, onQuot
   return groups.map(group => {
     const last = group.tools?.at(-1) ?? group.collaboration?.at(-1) ?? group.message!;
     const run = last.runId;
-    const summary = run && run !== activeRun && lastItem.get(run) === last.id ? turnFiles?.get(run) : undefined;
+    const end = run && lastItem.get(run) === last.id && nextRun !== run;
+    const summary = run && run !== activeRun && end ? turnFiles?.get(run) : undefined;
     const native = group.tools && run !== undefined ? runState?.(run) : undefined;
-    const forkAction = onFork && run && lastItem.get(run) === last.id && (!hasNewer || items.at(-1)?.runId !== run)
-      && last.kind === 'assistant' && last.status === 'completed' &&
-      <button type="button" className="fork-turn" title="新对话与原对话共享当前工作区文件" disabled={!!forking} onClick={() => onFork(run)}>
-        <GitFork size={14}/>{forking === run ? '正在分叉…' : '从这里分叉'}
-      </button>;
+    const point = points?.find(value => value.runId === run);
+    const forkAction = onFork && run && end && run !== activeRun && <>
+      {point && point.status !== 'completed' && <small>{point.status === 'failed' ? '此轮失败' : '此轮已停止或中断'}</small>}
+      <button type="button" className="fork-turn" title="共用当前工作区文件，不会回退文件，同时写入可能冲突" disabled={locked || !point} onClick={() => onFork(run)}>
+        <GitFork size={14}/>{forking === run ? '正在分叉…' : point ? '从这里分叉' : points ? '轮末未核实' : '正在核对…'}
+      </button>
+      {point && <Menu label="更多分叉选项" disabled={locked} trigger={<ChevronDown size={14}/>}>
+        <MenuItem onSelect={() => onFork(run,true)}>自定义分叉…</MenuItem>
+      </Menu>}
+    </>;
+    const inline = last.kind === 'assistant' && !!last.text;
     return <Fragment key={group.key}>
-      {group.collaboration ? renderCollaboration!(group.collaboration) : group.tools ? <ToolGroup items={group.tools} {...(native ? { runState: native } : {})} lastOfRun={run !== undefined && lastToolGroup.get(run) === group.key}/> : <Message item={group.message!} conversation={conversation} onQuote={onQuote} forkAction={forkAction} {...(onOpenLink ? { onOpenLink } : {})}/>}
+      {group.collaboration ? renderCollaboration!(group.collaboration) : group.tools ? <ToolGroup items={group.tools} {...(native ? { runState: native } : {})} lastOfRun={run !== undefined && lastToolGroup.get(run) === group.key}/> : <Message item={group.message!} conversation={conversation} onQuote={onQuote} forkAction={inline && forkAction} {...(onOpenLink ? { onOpenLink } : {})}/>}
+      {!inline && forkAction && <div className="message-actions fork-actions">{forkAction}</div>}
       {summary && onOpenFile && <TurnFiles key={summary.runId} activePath={activeFile?.runId === summary.runId ? activeFile.path : undefined}
         limited={summary.limited} onOpen={(path, trigger) => onOpenFile(summary.runId, path, trigger)}
         files={summary.paths.map(path => ({ path, unavailable: workspaceUnavailable || unavailableFiles?.has(JSON.stringify([summary.runId, path])) }))}/>}
+      {end && <div data-turn-end={run} tabIndex={-1} className="turn-end">
+        {run === divider && <button type="button" className="fork-origin" onClick={onOrigin}><GitFork size={14}/>从这里分叉 · 查看来源</button>}
+      </div>}
     </Fragment>;
   });
 });

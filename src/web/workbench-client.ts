@@ -52,5 +52,5 @@ export function saveDraft(id: string, draft: Draft): boolean {
 export function clearDrafts(): void {
   clearNewDrafts();
   void clearUploads().catch(() => {});
-  try { for (const key of Object.keys(sessionStorage)) if (key.startsWith(prefix)) sessionStorage.removeItem(key); } catch { /* Storage may be disabled; in-memory drafts disappear with the authenticated view. */ }
+  try { for (const key of Object.keys(sessionStorage)) if (key.startsWith(prefix) || key.startsWith('zhongshu:fork:')) sessionStorage.removeItem(key); } catch { /* Storage may be disabled; in-memory drafts disappear with the authenticated view. */ }
 }
