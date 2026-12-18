@@ -3,7 +3,7 @@ import type { NativeItem } from '../../harness/types.ts';
 import { z } from 'zod';
 import { decodeImage } from '../resources.ts';
 import { NATIVE_IMAGE_OWNER } from '../storage.ts';
-import type { Conversation, WorkbenchStore } from '../workbench-store.ts';
+import type { Conversation, Operation, WorkbenchStore } from '../workbench-store.ts';
 import type { Bindings } from './bindings.ts';
 
 /** Recently served native items, kept in memory to verify quotes and workspace images. */
@@ -19,24 +19,71 @@ export class History {
 
   // A native user item must identify a sent operation in the direct lineage. Never
   // resolve a browser-provided image ID against an ancestor's resource collection.
-  private inheritedOwner(child: Conversation, item: NativeItem, owner: string, runId: string | null) {
+  private inheritedOwner(child: Conversation, item: NativeItem, operation: Operation) {
+    if (!child.binding || operation.status !== 'accepted' || !operation.runId || !item.runId) return;
+    const dsh = child.harnessId === 'dsh';
+    const prefix = 'dsh:' + child.binding.id + ':';
+    const seq = Number(item.id.slice((prefix + 'event:').length));
+    if (dsh && (!Number.isSafeInteger(seq) || seq < 0 || item.id !== prefix + 'event:' + seq)) return;
     const visited = new Set<string>();
-    let current: Conversation | null = child;
-    while (current?.fork && current.binding && !visited.has(current.id)) {
+    let current = child;
+    while (current.fork && current.binding && !visited.has(current.id)) {
       visited.add(current.id);
       const parent = this.store.getConversation(current.fork.sourceId);
-      if (!parent?.binding || parent.workspaceId !== child.workspaceId || parent.harnessId !== child.harnessId) return;
-      const atSeq = current.binding.details.atSeq;
-      if (typeof atSeq === 'number') {
-        const seq = Number(/:event:(\d+)$/.exec(item.id)?.[1]);
-        if (!Number.isSafeInteger(seq) || seq > atSeq) return;
+      if (!parent?.binding || parent.workspaceId !== child.workspaceId || parent.cwd !== child.cwd ||
+        parent.harnessId !== child.harnessId || operation.createdAt > current.createdAt) return;
+      if (dsh) {
+        // The event number is stable through a fork; the session namespace is not.
+        const { atSeq, inheritedTurn } = current.binding.details;
+        if (typeof atSeq !== 'number' || !Number.isSafeInteger(atSeq) || seq > atSeq) return;
+        if (typeof inheritedTurn === 'number') {
+          const turn: number = Number(item.runId.slice((prefix + 'turn:').length));
+          if (!Number.isSafeInteger(turn) || turn < 1 || turn > inheritedTurn || item.runId !== prefix + 'turn:' + turn) return;
+        }
       }
-      if (parent.id === owner) {
-        if (child.harnessId === 'codex' && runId && item.runId !== runId) return;
-        return parent;
+      if (parent.id === operation.conversationId) {
+        // Codex preserves native turn IDs. DSH rewrites them into the child's session.
+        const run = dsh && item.runId.startsWith(prefix)
+          ? 'dsh:' + parent.binding.id + ':' + item.runId.slice(prefix.length) : item.runId;
+        return operation.runId === run ? parent : undefined;
       }
       current = parent;
     }
+  }
+
+  /** The same receipt and resource checks apply to an arriving item and a re-read page. */
+  annotateInput(conversation: Conversation, item: NativeItem): void {
+    if (item.kind !== 'user' || !item.operationId || !z.uuid().safeParse(item.operationId).success) return;
+    const operation = this.store.getOperation(item.operationId);
+    if (operation?.type !== 'message') return;
+    if (operation.conversationId === conversation.id) {
+      if (operation.runId && item.runId && item.runId !== operation.runId) return;
+      item.text = operation.payload.text;
+      item.images = operation.payload.images;
+      item.references = operation.payload.references;
+      if (this.store.isScheduledOperation(operation.id)) item.automation = { messageId: operation.id };
+      return;
+    }
+    const source = this.inheritedOwner(conversation, item, operation);
+    if (!source?.binding || !conversation.binding) return;
+    item.text = operation.payload.text;
+    // Key the regenerable copy by the validated operation and attachment, never by an adapter-supplied item ID.
+    item.images = operation.payload.images?.flatMap(image => {
+      const owner = NATIVE_IMAGE_OWNER + 'input:' + operation.id + ':' + image.id;
+      try {
+        const old = this.store.resources.owned(conversation.id, owner);
+        if (old) return [{ id: old.id, mediaType: old.mediaType, name: old.name }];
+        const original = this.store.resources.get(source.id, image.id);
+        const copy = this.store.resources.put(conversation.id, original.name, original.data, 'copy');
+        this.store.resources.pin(conversation.id, copy.id, owner);
+        return [copy];
+      } catch { item.text += '\n图片暂时无法读取，请重新查询原生结果。'; return []; }
+    });
+    const from = 'dsh:' + source.binding.id + ':';
+    const to = 'dsh:' + conversation.binding.id + ':';
+    item.references = operation.payload.references?.map(ref =>
+      conversation.harnessId === 'dsh' && ref.type === 'quote' && ref.itemId.startsWith(from)
+        ? { ...ref, itemId: to + ref.itemId.slice(from.length) } : ref);
   }
 
   /** Materialize native items for display, index their edited paths and remember them. */
@@ -68,30 +115,7 @@ export class History {
         }
         if (images.length) item.images = images;
       }
-      if (item.operationId && item.kind === 'user' && z.uuid().safeParse(item.operationId).success) {
-        const operation = this.store.getOperation(item.operationId);
-        const inherited = operation?.type === 'message' && operation.status === 'accepted' && operation.conversationId !== conversation.id
-          ? this.inheritedOwner(conversation, item, operation.conversationId, operation.runId) : undefined;
-        if (operation?.type === 'message' && (operation.conversationId === conversation.id || inherited)) {
-          item.text = operation.payload.text;
-          item.images = inherited ? operation.payload.images?.flatMap((image, index) => {
-            const owner = NATIVE_IMAGE_OWNER + item.id + ':input:' + index;
-            try {
-              const old = this.store.resources.owned(conversation.id, owner);
-              if (old) return [{id:old.id,mediaType:old.mediaType,name:old.name}];
-              const original = this.store.resources.get(inherited.id,image.id);
-              const copy = this.store.resources.put(conversation.id,original.name,original.data,'copy');
-              this.store.resources.pin(conversation.id,copy.id,owner);
-              return [copy];
-            } catch { item.text += '\n图片暂时无法读取，请重新查询原生结果。'; return []; }
-          }) : operation.payload.images;
-          item.references = operation.payload.references?.map(ref => {
-            if (!inherited?.binding || ref.type !== 'quote' || !conversation.binding || !ref.itemId.startsWith('dsh:'+inherited.binding.id+':')) return ref;
-            return {...ref,itemId:ref.itemId.replace('dsh:'+inherited.binding.id+':','dsh:'+conversation.binding.id+':')};
-          });
-          if (!inherited && this.store.isScheduledOperation(operation.id)) item.automation = { messageId: operation.id };
-        }
-      }
+      this.annotateInput(conversation, item);
       output.push(item);
     }
     return output;

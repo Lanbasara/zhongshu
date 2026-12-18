@@ -1,16 +1,32 @@
 import { referenceSchema, workspaceDocumentPath } from '../shared/content.ts';
 
-type Node = { type: string; url?: string; children?: Node[] };
+type Node = { type: string; url?: string; identifier?: string; children?: Node[] };
 /** Resolve image AST nodes, never code/text, before the default URL hardener. */
 export function workspaceImages(options: { conversation: string; item: string }) {
-  return function visit(node: Node): void {
-    if (node.type === 'image' && node.url) {
-      try {
-        const path = decodeURIComponent(node.url).replace(/^\.\//, '');
-        if (referenceSchema.safeParse({ type: 'file', path }).success) node.url = `/api/private/workbench/conversations/${encodeURIComponent(options.conversation)}/workspace-image?item=${encodeURIComponent(options.item)}&source=${encodeURIComponent(node.url)}`;
-      } catch { /* Invalid encodings remain subject to the default sanitizer. */ }
+  return function transform(root: Node): void {
+    // Resolve only image uses, leaving the shared definition available to ordinary links.
+    const definitions = new Map<string, string>();
+    function collect(node: Node) {
+      if (node.type === 'definition' && node.url && node.identifier && !definitions.has(node.identifier))
+        definitions.set(node.identifier, node.url);
+      node.children?.forEach(collect);
     }
-    node.children?.forEach(visit);
+    collect(root);
+    function visit(node: Node): void {
+      const url = node.type === 'imageReference' && node.identifier ? definitions.get(node.identifier)
+        : node.type === 'image' ? node.url : undefined;
+      if (url) {
+        try {
+          const path = decodeURIComponent(url).replace(/^\.\//, '');
+          if (referenceSchema.safeParse({ type: 'file', path }).success) {
+            node.type = 'image';
+            node.url = `/api/private/workbench/conversations/${encodeURIComponent(options.conversation)}/workspace-image?item=${encodeURIComponent(options.item)}&source=${encodeURIComponent(url)}`;
+          }
+        } catch { /* Invalid encodings remain subject to the default sanitizer. */ }
+      }
+      node.children?.forEach(visit);
+    }
+    visit(root);
   };
 }
 

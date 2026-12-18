@@ -1024,3 +1024,101 @@ test('state-only changes say so on the stream, and the state endpoint carries no
   assert.equal((await f.request(`/conversations/${randomUUID()}/state`)).status, 404);
   assert.equal((await f.request(`/conversations/${id}/state?extra=1`)).status, 400);
 });
+
+for (const harness of ['codex', 'dsh'] as const) test(harness + ' nested forks rehydrate only proven input, images and citations on older native pages', async t => {
+  const f = await fixture(t, {}, false, harness);
+  const source = f.seed(), foreign = f.seed(), root = 'private-native-binding';
+  const path = (id: string) => '/conversations/' + id;
+  const post = (url: string, body: unknown) => f.request(url, { method: 'POST', body });
+  const dsh = harness === 'dsh';
+  const run = (session: string, n: number) => dsh ? 'dsh:' + session + ':turn:' + n : 'turn-' + n;
+  const item = (session: string, n: number) => dsh ? 'dsh:' + session + ':event:' + n : 'item-' + n;
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6ZAAAAABJRU5ErkJggg==','base64');
+  const quote = (itemId: string, text: string) => ({ type: 'quote' as const, itemId, text });
+  const submitted = (id: string, text: string, turn?: number) => {
+    const image = f.store.resources.put(id, text + '.png', Buffer.concat([png, Buffer.from(text)]));
+    const op = randomUUID();
+    f.store.enqueueOperation({ id: op, conversationId: id, type: 'message', payload: {
+      text, images: [image], references: [quote(item(root, 1), 'first answer')],
+    } });
+    f.store.claimOperation(op);
+    f.store.settleOperation(op, { outcome: 'accepted', runId: turn ? run(root, turn) : undefined });
+    return { image, op };
+  };
+  const original = submitted(source, 'original', 2), missing = submitted(source, 'no-turn');
+  const unrelated = submitted(foreign, 'unrelated', 2), later = submitted(source, 'later', 4);
+  const sessions = ['child', 'nested'];
+  f.adapter.state = async (binding, target) => ({
+    ...nativeState, runId: run(binding.id, binding.id === root ? 4 : 3),
+    ...(target ? { terminalRunId: target, terminalStatus: 'completed' as const } : {}),
+  });
+  f.adapter.fork = async (parent, _turn, _title, bind) => {
+    const id = sessions.shift()!;
+    const binding = { ...parent, id, details: { inheritedRunId: run(id, 3), ...(dsh ? { atSeq: 100, inheritedTurn: 3 } : {}) } };
+    bind(binding);
+    return binding;
+  };
+  f.adapter.history = async ({ id }, cursor, limit = 50) => {
+    const user = (seq: number, operationId: string): NativeItem => ({
+      id: item(id, seq), kind: 'user', runId: run(id, 2), status: 'completed', text: 'native input', operationId,
+    });
+    const items: NativeItem[] = [
+      { id: item(id, 1), kind: 'assistant', runId: run(id, 1), status: 'completed', text: 'first **answer** and [file_name](note.md)' },
+      user(2, original.op), user(3, later.op), user(4, unrelated.op), user(5, missing.op),
+      ...(dsh ? [user(101, original.op), { ...user(6, original.op), id: item('other', 6) }] : []),
+      { id: item(id, 7), kind: 'assistant', runId: run(id, 2), status: 'completed', text: '', imageSources: [{ data: png.toString('base64') }] },
+      { id: item(id, 8), kind: 'tool', runId: run(id, 2), status: 'completed', text: 'edited', fileEdits: ['note.md'] },
+      ...Array.from({ length: 110 }, (_, i): NativeItem => ({
+        id: 'reply-' + i, kind: 'assistant', runId: run(id, 3), status: 'completed', text: 'response ' + i,
+      })),
+    ];
+    const end = Number(cursor ?? items.length), start = Math.max(0, end - limit);
+    return { items: items.slice(start, end), olderCursor: start ? String(start) : null };
+  };
+  const fork = async (id: string, session: string) => {
+    const child = randomUUID();
+    const result = await post(path(id) + '/fork', { id: child, runId: run(session, 3) });
+    assert.equal(result.status, 200, result.body.error);
+    return child;
+  };
+  const child = await fork(source, root), nested = await fork(child, 'child');
+  assert.equal((await post(path(source) + '/manage', { action: 'archive', archived: true })).status, 200);
+  const url = path(nested);
+  const snapshot = snapshotSchema.parse((await f.request(url)).body);
+  assert.deepEqual(snapshot.operations, []);
+  const items = [...snapshot.history.items];
+  let cursor = snapshot.history.olderCursor;
+  while (cursor) {
+    const page = historyPageSchema.parse((await f.request(url + '/history?cursor=' + encodeURIComponent(cursor))).body);
+    items.unshift(...page.items);
+    cursor = page.olderCursor;
+    if (!cursor) assert.deepEqual(page.turnFiles, [{ runId: run('nested', 2), paths: ['note.md'], limited: false }]);
+  }
+  assert.equal(new Set(items.map(value => value.id)).size, items.length);
+  assert.equal(items.at(-1)?.text, 'response 109');
+  const reply = item('nested', 1), input = items[1]!;
+  assert.equal(input.text, 'original');
+  assert.deepEqual(input.references, [quote(reply, 'first answer')]);
+  for (const forged of items.slice(2, dsh ? 7 : 5)) {
+    assert.equal(forged.text, 'native input');
+    assert.equal(forged.images, undefined);
+    assert.equal(forged.references, undefined);
+  }
+  const resource = (id: string) => f.app.inject({ url: '/api/private/workbench' + url + '/resources/' + id, headers: { cookie: f.credentials.cookie } });
+  assert.deepEqual((await resource(input.images![0]!.id)).rawPayload, Buffer.concat([png, Buffer.from('original')]));
+  assert.deepEqual((await resource(items.find(value => value.id === item('nested', 7))!.images![0]!.id)).rawPayload, png);
+  for (const entry of [original, later, unrelated, missing]) assert.equal((await resource(entry.image.id)).statusCode, 404);
+  const send = (references: unknown[], images?: unknown[]) => post(url + '/operations', {
+    id: randomUUID(), type: 'message', payload: { text: 'continue', references, images },
+  });
+  for (const ref of [quote(reply, 'filename'), quote(input.id, 'first answer'), quote('future', 'later')])
+    assert.equal((await send([ref])).body.error, 'quote_source_changed');
+  assert.equal((await send([], [later.image])).status, 404);
+  let actual = '';
+  f.adapter.submit = async (_binding, operation) => { actual = operation.text; return { outcome: 'accepted', runId: run('nested', 4) }; };
+  assert.equal((await send([quote(reply, 'first answer and file_name'), quote(input.id, 'original')])).status, 202);
+  await eventually(() => !!actual);
+  assert.ok(actual.includes('[引用消息 ' + reply + ']\nfirst answer and file_name'));
+  assert.ok(actual.includes('[引用消息 ' + input.id + ']\noriginal'));
+  assert.equal(f.store.listOperations({ conversationId: nested }).length, 1);
+});

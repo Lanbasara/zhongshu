@@ -110,10 +110,15 @@ test('Markdown workspace images use the native reader and pin per-message snapsh
   const adapter: HarnessAdapter={id:'codex',catalog:async()=>({id:'codex',available:true,models:[],permissions:[]}),create:async()=>{throw Error('unused');},state:async()=>({status:'idle',pendingInputs:0,configurationVerified:true}),history:async()=>({items:nativeItems,olderCursor:null}),submit:async()=>({outcome:'unknown',reason:'unused'}),reconcile:async()=>({outcome:'unknown',reason:'unused'}),stop:async()=>({outcome:'unknown',reason:'unused'}),watch:async()=>()=>{},close:async()=>{},readImage:async(_binding,path)=>{assert.equal(path,canonicalImage);reads++;return png.toString('base64');}};
   const workbench=new Workbench(store,[{id:'test',label:'Test',directory:root}],new Map([['codex',adapter]]));t.after(()=>workbench.close());
   const image=await workbench.workspaceImage(id,'plot-message','plot.png');assert.deepEqual(image.data,png);assert.equal(reads,1);
-  await rm(join(root,'plot.png'));assert.deepEqual((await workbench.workspaceImage(id,'plot-message','plot.png')).data,png);assert.equal(reads,1);
+  nativeItems.push({id:'reference-image',kind:'assistant',text:'![Plot][image]\n\n[image]: plot.png',status:'completed'});
+  assert.deepEqual((await workbench.workspaceImage(id,'reference-image','plot.png')).data,png);
+  nativeItems.push({id:'not-image',kind:'assistant',text:'[file][image] and `![Plot](plot.png)`\n\n[image]: plot.png',status:'completed'});
+  await assert.rejects(workbench.workspaceImage(id,'not-image','plot.png'), { code: 'image_unavailable' });
+  assert.equal(reads,2);
+  await rm(join(root,'plot.png'));assert.deepEqual((await workbench.workspaceImage(id,'plot-message','plot.png')).data,png);assert.equal(reads,2);
   nativeItems.push({id:'bad-message',kind:'assistant',text:'![Bad](../outside.png)',status:'completed'});
-  await assert.rejects(workbench.workspaceImage(id,'bad-message','../outside.png'));assert.equal(reads,1);
-  await assert.rejects(workbench.workspaceImage(id,'plot-message','another.png'));assert.equal(reads,1);
+  await assert.rejects(workbench.workspaceImage(id,'bad-message','../outside.png'));assert.equal(reads,2);
+  await assert.rejects(workbench.workspaceImage(id,'plot-message','another.png'));assert.equal(reads,2);
 });
 
 test('workspace documents enforce auth, CSRF, registered roots, format and path boundaries', async t => {

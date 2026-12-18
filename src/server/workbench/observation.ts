@@ -347,14 +347,7 @@ export class Observation {
           runtime.generation++;
           if (change.type === 'item') {
             if (change.item.imageSources?.length) { this.scheduleSync(id); return; }
-            if (change.item.kind === 'user' && change.item.operationId) {
-              const operation = this.store.getOperation(change.item.operationId);
-              if (operation?.type === 'message' && operation.conversationId === id) {
-                change.item.text = operation.payload.text;
-                change.item.images = operation.payload.images;
-                change.item.references = operation.payload.references;
-              }
-            }
+            this.history.annotateInput(conversation, change.item);
             const prior = runtime.live.get(change.item.id);
             if (change.item.tool && prior?.tool) {
               change.item.tool = { ...prior.tool, ...change.item.tool, name: prior.tool.name };

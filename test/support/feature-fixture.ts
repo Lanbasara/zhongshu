@@ -129,7 +129,7 @@ async function main() {
   }
   function prove(value: Native) {
     const message = value.submissions.at(-1); if (!message) throw new Error('no_fixture_message');
-    if (!value.items.some(item => item.operationId === message.id)) value.items.push({ id: 'user:' + message.id, kind: 'user', text: message.text, status: 'completed', runId: message.runId, operationId: message.id });
+    if (!value.items.some(item => item.operationId === message.id)) value.items.push({ id: value.harnessId === 'dsh' ? 'dsh:' + value.id + ':event:' + value.items.length : 'user:' + message.id, kind: 'user', text: message.text, status: 'completed', runId: message.runId, operationId: message.id });
     value.hidden = false;
   }
 
@@ -361,9 +361,13 @@ async function main() {
         const end = original.items.findLastIndex(item => item.runId === runId);
         if (original.forkFault) change(source.id,value => { delete value.forkFault; });
         if (end < 0 || !original.ends?.[runId] || original.forkFault === 'reject-fork') throw new HarnessError('fork_rejected');
-        const binding = await this.create({ cwd: source.cwd, configuration: options?.configuration ?? source.configuration, title }, onBound);
+        const binding = await this.create({ cwd: source.cwd, configuration: options?.configuration ?? source.configuration, title }, value => {
+          if (id === 'dsh') value.details.atSeq = end;
+          onBound(value);
+        });
         const child = checked(binding);
-        child.items = original.items.slice(0, end + 1);
+        child.items = original.items.slice(0, end + 1).map((item, index) => id === 'dsh' && item.kind === 'user'
+          ? { ...item, id: 'dsh:' + child.id + ':event:' + index } : item);
         child.ends = {};
         for (const {runId} of child.items) {
           const status = runId && original.ends?.[runId];

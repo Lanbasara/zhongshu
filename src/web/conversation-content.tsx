@@ -56,7 +56,7 @@ export function Message({ item, conversation, onQuote, onOpenLink, forkAction }:
   const titles = useContext(AutomationTitles);
   const reminders = useMemo(() => (item.automation ? deliveredReminders(item.text) : undefined), [item.automation, item.text]);
   // The explicit options also distinguish Streamdown's shared processor cache.
-  const remarkPlugins = useMemo(() => [...Object.values(defaultRemarkPlugins), workspaceLinks, [workspaceImages, { conversation, item: item.id }] as [typeof workspaceImages, { conversation: string; item: string }]], [conversation, item.id]);
+  const remarkPlugins = useMemo(() => [...Object.values(defaultRemarkPlugins), [workspaceImages, { conversation, item: item.id }] as [typeof workspaceImages, { conversation: string; item: string }], workspaceLinks], [conversation, item.id]);
   const components = useMemo(() => ({ ...markdownComponents,
     a: ({ href, children }: React.ComponentProps<'a'>) => {
       const path = markedWorkspacePath(href ?? '');
@@ -188,7 +188,7 @@ export const Transcript = memo(function Transcript({ items, conversation, onQuot
         limited={summary.limited} onOpen={(path, trigger) => onOpenFile(summary.runId, path, trigger)}
         files={summary.paths.map(path => ({ path, unavailable: workspaceUnavailable || unavailableFiles?.has(JSON.stringify([summary.runId, path])) }))}/>}
       {end && <div data-turn-end={run} tabIndex={-1} className="turn-end">
-        {run === divider && <button type="button" className="fork-origin" onClick={onOrigin}><GitFork size={14}/>从这里分叉 · 查看来源</button>}
+        {run === divider && <button type="button" className="fork-origin" onClick={onOrigin}><GitFork size={14}/>分叉起点 · 查看来源</button>}
       </div>}
     </Fragment>;
   });

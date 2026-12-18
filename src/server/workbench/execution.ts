@@ -4,6 +4,7 @@ import type { Receipt } from '../../harness/types.ts';
 import { nativeText } from '../../shared/content.ts';
 import { imageUploadLimit, messageImageLimit } from '../../shared/image-limits.ts';
 import type { WorkbenchItem } from '../../shared/workbench.ts';
+import { matchesQuote } from '../message-markdown.ts';
 import { workspacePath } from '../resources.ts';
 import { StoreError, planView, type Conversation, type Operation, type OperationInput, type WorkbenchStore } from '../workbench-store.ts';
 import type { Bindings } from './bindings.ts';
@@ -52,9 +53,7 @@ export class Execution implements Participant {
       if (ref.type === 'file') await workspacePath(conversation.cwd, ref.path);
       else {
         const item = await this.observation.locateItem(conversation.id, ref.itemId).catch(() => undefined);
-        if (!item || !ref.text.trim() || (!item.text.includes(ref.text) && !(item.kind === 'assistant' &&
-          item.text.replace(/[*_`~]/gu,'').replace(/\s+/gu,' ').includes(ref.text.replace(/\s+/gu,' ')))))
-          throw new StoreError('quote_source_changed', 409);
+        if (!item || !matchesQuote(item, ref.text)) throw new StoreError('quote_source_changed', 409);
       }
     }
     let totalImageBytes = 0;

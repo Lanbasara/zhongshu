@@ -3,6 +3,7 @@
 import { createHash } from 'node:crypto';
 import type { HistoryPage } from '../../harness/types.ts';
 import { referenceSchema } from '../../shared/content.ts';
+import { embeddedImage } from '../message-markdown.ts';
 import { decodeImage, workspaceFiles, workspacePath } from '../resources.ts';
 import { StoreError, type WorkbenchStore } from '../workbench-store.ts';
 import type { Bindings } from './bindings.ts';
@@ -49,7 +50,7 @@ export class Transcript {
     // A saved first-readable snapshot was verified against its message when it was created.
     const cached = this.store.resources.owned(id, owner); if (cached) return cached;
     const item = await this.observation.locateItem(id, itemId);
-    if (!item || !item.text.includes(source)) throw new StoreError('image_unavailable', 404);
+    if (!item || !embeddedImage(item, source)) throw new StoreError('image_unavailable', 404);
     const reference = referenceSchema.parse({ type: 'file', path: decodeURIComponent(source).replace(/^\.\//, '') });
     if (reference.type !== 'file') throw new StoreError('invalid_request', 400);
     const adapter = this.bindings.adapter(conversation);
