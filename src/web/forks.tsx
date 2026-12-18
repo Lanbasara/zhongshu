@@ -52,7 +52,17 @@ export function useForks({conversation,visible,enabled,csrf,catalogs,choose,repo
     });
     return () => controller.abort();
   },[key,csrf,runs,id,enabled,report]);
-  const data = result?.key === key ? result.data : undefined;
+  const state = conversation?.state;
+  const unconfirmed = state && ['running','waiting','unknown'].includes(state.status) ? state.runId : undefined;
+  const data = useMemo(() => {
+    if (result?.key !== key) return;
+    // A turn index can advance before the corresponding execution-state event reaches this view.
+    if (!unconfirmed) return result.data;
+    return {
+      latestRunId: result.data.latestRunId === unconfirmed ? undefined : result.data.latestRunId,
+      points: result.data.points.filter(point => point.runId !== unconfirmed),
+    };
+  }, [result, key, unconfirmed]);
   const latest = data?.latestRunId;
   const sending = !!id && busy.current.has(id);
   const locked = sending || !!retry;

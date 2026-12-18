@@ -272,6 +272,11 @@ test('DSH fork points require exact durable closers and can precede a long open 
   const fourth = `dsh:${source.id}:turn:4`;
   native.events.splice(native.events.findIndex(event => event.type === 'turn/end' && event.data.turn === 4));
   for (let i = 0; i < 125; i++) fixture.append(native, 'synthetic/metadata', { i });
+  const before = fixture.followRequests.length;
+  const verified = await adapter.state(source, target, 'fork');
+  assert.equal(verified.terminalRunId, target);
+  assert.equal(verified.terminalStatus, 'completed');
+  assert.deepEqual(fixture.followRequests.slice(before).map(req => req.activate), [false, false]);
   for (const [kind, status] of [['aborted', 'interrupted'], ['interrupted', 'interrupted'], ['error', 'failed'], ['blocked', 'failed'], ['max-tokens', 'failed']] as const) {
     end.data.reason = { kind };
     assert.deepEqual(await adapter.forkPoints!(source, [target, fourth, 'dsh:other:turn:3']),

@@ -347,9 +347,10 @@ async function main() {
       },
       async forkPoints(source, ids) {
         const original = checked(source);
-        const latestRunId = original.state.status === 'unknown' ? undefined : original.items.findLast(item => item.runId && original.ends?.[item.runId])?.runId;
+        const open = ['running', 'waiting', 'unknown'].includes(original.state.status) ? original.state.runId : undefined;
+        const latestRunId = original.items.findLast(item => item.runId && item.runId !== open && original.ends?.[item.runId])?.runId;
         return {latestRunId,points:[...new Set([...ids,latestRunId])].flatMap(runId => {
-          const status = runId && original.ends?.[runId];
+          const status = runId && runId !== open && original.ends?.[runId];
           return runId && status ? [{runId,status}] : [];
         })};
       },

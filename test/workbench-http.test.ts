@@ -199,6 +199,77 @@ test('a fork is a private, idempotent conversation with history but no new deliv
   assert.deepEqual(f.submissions, []);
 });
 
+test('header and turn forks keep the selected cutoff when the waiting fourth turn ends during creation', async t => {
+  const f = await fixture(t, {}, false, 'codex');
+  const source = f.seed(), path = '/conversations/' + source;
+  const root = f.store.getConversation(source)!.binding!.id;
+  const items: NativeItem[] = [1, 2, 3, 4].map(i => ({ id: 'item'+i, runId: 'turn'+i, text: 'mark'+i,
+    kind: 'assistant', status: 'completed', ...(i === 3 ? { plan: true } : {}) }));
+  let ended = false;
+  const history = new Map([[root, items]]);
+  const targets: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  Object.assign(f.adapter, { planMode: 'per-turn', earlyInput: 'current' });
+  f.adapter.state = async (binding, target) => {
+    if (binding.id !== root) return { ...nativeState, runId: history.get(binding.id)!.at(-1)!.runId };
+    return { ...nativeState, runId: 'turn4', status: ended ? 'idle' : 'waiting',
+      ...(target && (ended || target !== 'turn4') ? { terminalRunId: target, terminalStatus: 'completed' } : {}) };
+  };
+  f.adapter.history = async binding => ({ items: history.get(binding.id)!, olderCursor: null });
+  f.adapter.requests = async binding => binding.id === root && !ended ? [
+    { id: 'cx_approval', kind: 'approval', createdAt: 1, approval: { action: 'command', decisions: ['accept', 'cancel'] } },
+    { id: 'cx_question', kind: 'question', createdAt: 2, questions: [{ id: 'q', text: 'Which?', multiple: false, custom: true, options: [{ label: 'A' }] }] },
+  ] : [];
+  f.adapter.subagents = async binding => ({ agents: binding.id === root ?
+    [{ id: 'child-a', parentId: root, name: 'agent', status: 'running' }] : [] });
+  f.adapter.forkPoints = async () => ({ latestRunId: ended ? 'turn4' : 'turn3',
+    points: items.slice(0, ended ? 4 : 3).map(item => ({ runId: item.runId!, status: 'completed' })) });
+  f.adapter.fork = async (parent, turn, _title, bind) => {
+    targets.push(turn);
+    await gate;
+    const child = { ...parent, id: 'fork-' + turn };
+    history.set(child.id, items.slice(0, items.findIndex(item => item.runId === turn) + 1));
+    bind(child);
+    return child;
+  };
+  f.store.setPlanMode(source, true);
+  await f.workbench.reading(source, 'source-reader');
+  await eventually(() => f.workbench.snapshot(source).requests?.length === 2);
+  const entryId = randomUUID();
+  f.store.changeQueue(source, { action: 'add', entryId, content: { text: 'source only' } });
+  assert.equal((await f.workbench.subagents(source)).agents.length, 1);
+  const points = () => f.request(path + '/fork-points', { method: 'POST', body: { runIds: ['turn2', 'turn4'] } });
+  const { body } = await points();
+  assert.equal(body.latestRunId, 'turn3');
+  assert.ok(!body.points.some((p: {runId: string}) => p.runId === 'turn4'));
+  const fork = (runId: string) => f.request(path + '/fork', { method: 'POST', body: { id: randomUUID(), runId, plan: true } });
+  assert.equal((await fork('turn4')).body.error, 'fork_turn_unavailable');
+  const pending = [fork(body.latestRunId), fork(body.points.find((p: {runId: string}) => p.runId === 'turn2').runId)];
+  try {
+    await eventually(() => targets.length === 2);
+    ended = true;
+    assert.equal((await points()).body.latestRunId, 'turn4');
+  } finally { release(); }
+  const results = await Promise.all(pending);
+  for (const [index, result] of results.entries()) {
+    assert.equal(result.status, 200);
+    const id = result.body.conversation.id;
+    const child = snapshotSchema.parse((await f.request('/conversations/' + id)).body);
+    assert.equal(child.conversation.fork?.runId, 'turn' + (3 - index));
+    assert.deepEqual(child.history.items.map(item => item.text), ['mark1', 'mark2', 'mark3'].slice(0, 3 - index));
+    assert.equal(child.conversation.state.status, 'idle');
+    assert.deepEqual(child.operations, []);
+    assert.deepEqual(child.queue?.entries, []);
+    assert.equal(child.planReady, undefined);
+    assert.equal(child.requests, undefined);
+    assert.deepEqual((await f.workbench.subagents(id)).agents, []);
+    assert.throws(() => f.workbench.answerRequest(id, 'cx_approval', randomUUID(), { kind: 'approval', decision: 'accept' }), { code: 'request_not_found' });
+  }
+  assert.deepEqual(f.store.readQueue(source).entries.map(item => item.entryId), [entryId]);
+  assert.deepEqual(f.submissions, []);
+});
+
 test('a bound fork survives a restart, rejects changed inputs and cannot dispatch until verified', async t => {
   const f = await fixture(t);
   const source = f.seed(), id = randomUUID(), runId = 'turn-1';

@@ -214,15 +214,17 @@ export function createDshAdapter(options: { launchFile: string }): HarnessAdapte
     return { bytes, pages, records: current.records };
   }
 
-  async function state(binding: Binding, targetRunId?: string): Promise<NativeState> {
+  async function state(binding: Binding, targetRunId?: string, purpose?: 'fork'): Promise<NativeState> {
     try {
-      let current = await snapshot(binding, 5);
+      // Proving a cut must not wake the source to process queued work or recover a turn.
+      const activate = purpose !== 'fork';
+      let current = await snapshot(binding, 5, activate);
       const proof = await loadBoundary(binding, current);
       let terminalStatus = targetRunId ? (await cut(binding, current, targetRunId, proof))?.status : undefined;
       if (proof.pages > 0) {
         // Paging can outlive an idle period. Recheck current execution after
         // looking up old evidence, without treating a later turn as that proof.
-        const latest = await snapshot(binding, 5);
+        const latest = await snapshot(binding, 5, activate);
         if (latest.cursor < current.cursor) throw new HarnessError('DSH_HISTORY_CHANGED');
         // Events that landed while paging extend the records already read; dropping those
         // would lose the turn start again and report a running turn as unknown.

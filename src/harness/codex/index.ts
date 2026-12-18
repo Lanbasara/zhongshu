@@ -436,6 +436,7 @@ class CodexAdapter implements HarnessAdapter {
 
   async forkPoints(input: Binding, ids: string[]) {
     const binding = parse(bindingSchema, input);
+    // The turn index is readable even for unloaded threads. Menu discovery must never resume the source.
     const remaining = new Set(ids);
     const points: import('../../shared/workbench.ts').ForkPoints['points'] = [];
     let latestRunId: string | undefined;
@@ -490,7 +491,7 @@ class CodexAdapter implements HarnessAdapter {
     let retained = false;
     try {
       if (fork) {
-        const child = z.object({ thread: z.object({ forkedFromId: nativeId }) }).safeParse(response);
+        const child = z.object({ thread: z.object({ forkedFromId: nativeId, status: threadStatus.optional() }) }).safeParse(response);
         if (!child.success || binding.id === fork.threadId || child.data.thread.forkedFromId !== fork.threadId)
           throw new HarnessError('fork_identity_mismatch');
         // Hosts that ignore the cutoff must not expose later turns or an empty thread.
@@ -498,6 +499,11 @@ class CodexAdapter implements HarnessAdapter {
           threadId: binding.id, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded',
         })).data[0];
         if (latest?.id !== fork.lastTurnId || latest.status !== fork.status) throw new HarnessError('fork_identity_mismatch');
+        // A matching history is insufficient if the host also copied executable input.
+        const queue = parse(z.object({ data: z.array(z.unknown()).max(1), nextCursor: cursor.nullable() }),
+          await this.rpc.request('thread/queue/list', { threadId: binding.id, limit: 1 }));
+        if (child.data.thread.status?.type === 'active' || queue.data.length || queue.nextCursor)
+          throw new HarnessError('fork_identity_mismatch');
         binding.details.inheritedRunId = fork.lastTurnId;
       }
       try { onBound(binding); } catch (error) {

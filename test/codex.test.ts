@@ -70,6 +70,37 @@ async function peer(t: TestContext, override?: (request: Request, socket: WebSoc
 }
 async function until(predicate: () => boolean) { for (let tries = 0; tries < 100; tries++) { if (predicate()) return; await delay(20); } assert.fail('Expected protocol observation did not arrive'); }
 
+test('Codex discovers the previous closed turn and selected earlier turns without activating the source', async t => {
+  const turns = [{ id: 'fourth', status: 'inProgress' }];
+  const p = await peer(t, request => {
+    if (request.method === 'thread/turns/list') return { data: turns, nextCursor: null };
+  });
+  const discover = () => p.adapter.forkPoints!(saved, ['fourth', 'second']);
+  assert.deepEqual((await discover()).points, []);
+  assert.equal((await discover()).latestRunId, undefined);
+  turns.push({ id: 'third', status: 'completed' }, { id: 'second', status: 'interrupted' });
+  assert.deepEqual(await discover(), { latestRunId: 'third', points: [
+    { runId: 'third', status: 'completed' }, { runId: 'second', status: 'interrupted' },
+  ] });
+  assert.deepEqual(p.calls.filter(call => call.method.startsWith('thread/')).map(call => call.method),
+    Array(3).fill('thread/turns/list'));
+});
+
+test('Codex rejects a child with queued input or pending approvals before binding', async t => {
+  let queued = true;
+  const p = await peer(t, request => {
+    if (request.method === 'thread/fork') return { ...nativeConfiguration(), thread: { id: 'child', forkedFromId: saved.id,
+      status: queued ? { type: 'idle' } : { type: 'active', activeFlags: ['waitingOnApproval'] } } };
+    if (request.method === 'thread/turns/list') return { data: [{ id: 'turn3', status: 'completed' }], nextCursor: null };
+    if (request.method === 'thread/queue/list') return { data: queued ? [{}] : [], nextCursor: null };
+  });
+  const fork = () => p.adapter.fork!(saved, 'turn3', 'Fork', () => assert.fail('unsafe binding'));
+  await assert.rejects(fork(), { code: 'fork_identity_mismatch' });
+  queued = false;
+  await assert.rejects(fork(), { code: 'fork_identity_mismatch' });
+  assert.ok(p.calls.every(call => call.method !== 'thread/queue/list' || call.params.threadId === 'child'));
+});
+
 test('Codex forks through the requested turn, verifies ancestry and cutoff, and never falls back to start', async t => {
   let childId = 'child', parentId = saved.id, last = 'turn3';
   const p = await peer(t, request => {
