@@ -91,7 +91,9 @@ export function useForks({conversation,visible,enabled,csrf,catalogs,choose,repo
         !['fork_unconfirmed','fork_configuration_mismatch','fork_source_unavailable'].includes(reason.code);
       if (refused) clear();
       if (view.current !== origin) return;
-      if (reason instanceof RequestError) report(reason);
+      if (reason instanceof RequestError && reason.code === 'configuration_unavailable') {
+        error('分叉配置不可用。请刷新后重试，或在「自定义分叉…」中重新选择模型、思考深度和权限。');
+      } else if (reason instanceof RequestError) report(reason);
       else error('分叉结果待核实。请在网络恢复后核对这一次操作。');
     } finally {
       busy.current.delete(source);

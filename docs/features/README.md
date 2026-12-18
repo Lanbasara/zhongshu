@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 主界面、输入交互、组件工作台与发布隔离 | [interface](interface.md)：I01–I05 | fixture、浏览器与本地构建；原生链路按关联地图 |
 | 登录、刷新、退出、密码重置后失效 | [access](access.md)：A01–A05 | 真实应用、两个独立浏览器上下文 |
-| 独立草稿、首发创建、默认回退、思考深度、核对首发与 Codex 对话分叉 | [conversations](conversations.md)：C01–C15 | fixture；C05/C08/C09 原生分支需真实 Harness，C15 需真实 Codex |
+| 独立草稿、首发创建、默认回退、思考深度、核对首发与对话分叉 | [conversations](conversations.md) 的 C01–C15 | fixture。C05/C08/C09 原生分支需真实 Harness，C15 覆盖 Codex 与 DSH |
 | 工作区分组、侧栏调整、搜索与跳转、重命名、归档、删除、存储预算与未读同步 | [conversation-management](conversation-management.md)：M01–M10 | fixture、真实 Harness 与手机分支 |
 | 发送、接续、停止、排队与提前发送 | [execution](execution.md)：E01–E07 | fixture；原生轮次与接收语义需真实 Harness |
 | 刷新/关页/应用中断后恢复、草稿、连续回溯长历史与停机缺口 | [continuity](continuity.md)：R01–R07 | fixture；原生恢复与长历史需另跑真实分支 |
@@ -93,7 +93,7 @@ node test/support/feature-fixture.ts complete --root "$zh_verify_root" --title '
 
 `inspect` 只输出替身身份、固定配置、状态、调用次数与操作编号，不输出密码/Cookie/CSRF。其他控制命令在各场景出现；全量语法可运行 `node test/support/feature-fixture.ts --help`。
 
-需要独立读回产品结果时，在已登录页面同源执行 `fetch('/api/private/workbench/conversations/' + id).then(r => r.json())`，其中 `id` 来自当前地址的 `location.hash.slice(1)`。保存 `conversation`、`operations`、历史条目 ID/正文等合成证据；不要导出 `/api/session` 正文或完整浏览器存储。
+需要独立读回产品结果时，在已登录页面同源执行 `fetch('/api/private/workbench/conversations/' + id).then(r => r.json())`，其中 `id` 来自当前对话地址的 `location.hash.slice(1).split(":")[0]`。保存 `conversation`、`operations`、历史条目 ID/正文等合成证据。不要导出会话接口正文或完整浏览器存储。
 
 受控的丢响应/旧响应、草稿存储和发送请求拒绝故障使用 [browser-faults.js](../../test/support/browser-faults.js)：工具把其导出的 `installBrowserFaults` 函数传入页面执行一次。Playwright 示例（复用执行者已有的浏览器工具）：
 
