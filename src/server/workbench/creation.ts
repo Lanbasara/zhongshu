@@ -1,6 +1,7 @@
 // Layer 4 (ADR 0024): drafts and new conversations (ADR 0010, 0011, 0017). A draft becomes a conversation
 // on first send. Explicit forks already have history and need no synthetic first message.
 import { randomUUID } from 'node:crypto';
+import type { ForkInput } from '../../shared/workbench.ts';
 import { HarnessError, type Catalog, type HarnessId } from '../../harness/types.ts';
 import { workspaceFiles } from '../resources.ts';
 import { StoreError, type Conversation, type CreateConversation, type WorkbenchStore } from '../workbench-store.ts';
@@ -114,32 +115,86 @@ export class Creation {
     if (result.created) this.tasks.launch(this.prepare(result.conversation));
     return result.conversation;
   }
-  fork(sourceId: string, runId: string, id: string): Promise<Conversation> {
+  directForks(sourceId: string, beforeId?: string) {
+    this.tasks.assertOpen();
+    return this.store.directForks(sourceId, beforeId);
+  }
+  forkPoints(id: string, runIds: string[]) {
+    return this.tasks.task(async () => {
+      const source = this.bindings.conversation(id);
+      this.gate.assertDispatchable(source);
+      const adapter = this.bindings.adapter(source);
+      if (!adapter.forkPoints || !source.binding) throw new StoreError('fork_source_unavailable', 409);
+      return adapter.forkPoints(source.binding, runIds).catch(() => { throw new StoreError('fork_turn_unavailable', 409); });
+    });
+  }
+  verifyFork(id: string): Promise<Conversation> {
+    return this.tasks.task(async () => {
+      this.tasks.assertOpen(); this.gate.assertNotDeleting(id);
+      const child = this.bindings.conversation(id);
+      if (!child.fork || !child.binding || this.gate.preparing(id)) throw new StoreError('fork_unconfirmed', 409);
+      if (!child.forkPending && child.readiness === 'ready' && child.state.configurationVerified) return child;
+      if (child.archived || this.gate.removing(child.workspaceId) || this.gate.executionBlocked(child.cwd))
+        throw new StoreError('fork_source_unavailable', 409);
+      const adapter = this.bindings.adapter(child);
+      this.gate.beginPreparing(id);
+      try {
+        if (child.forkPending) {
+          await adapter.finishFork?.(child.binding);
+          this.observation.bumpState(id);
+          this.store.confirmFork(id);
+        }
+        await this.observation.observe(id);
+        await this.observation.sync(id);
+        const current = this.bindings.conversation(id);
+        if (current.readiness !== 'ready' || !current.state.configurationVerified) throw new StoreError('fork_configuration_mismatch', 409);
+        return current;
+      } catch {
+        this.store.setConversationState(id, { readiness:'blocked', error:'fork_configuration_mismatch' });
+        throw new StoreError('fork_configuration_mismatch',409);
+      } finally { this.gate.endPreparing(id); this.observation.release(id); }
+    });
+  }
+  fork(sourceId: string, runId: string, id: string, { plan, selection }: Pick<ForkInput,'plan'|'selection'> = {}): Promise<Conversation> {
     return this.tasks.task(async () => {
       this.tasks.assertOpen();
       this.gate.assertNotDeleting(id, 'create');
+      const request = selection || plan !== undefined
+        ? JSON.stringify([plan,selection?.modelId,selection?.permissionId,selection?.reasoningEffort]) : undefined;
       const previous = this.store.getConversation(id);
       if (previous) {
-        if (previous.fork?.sourceId !== sourceId || previous.fork.runId !== runId) throw new StoreError('conversation_id_conflict', 409);
-        if (previous.readiness !== 'ready') throw new StoreError('fork_unconfirmed', 409);
-        return previous;
+        if (previous.fork?.sourceId !== sourceId || previous.fork.runId !== runId || previous.forkRequest !== request)
+          throw new StoreError('conversation_id_conflict', 409);
+        return this.verifyFork(id);
       }
       const source = this.bindings.conversation(sourceId);
       this.gate.assertDispatchable(source);
       const adapter = this.bindings.adapter(source);
-      if (source.harnessId !== 'codex' || !source.binding || !adapter.fork) throw new StoreError('fork_source_unavailable', 409);
+      if (!source.binding || !adapter.fork) throw new StoreError('fork_source_unavailable', 409);
+      const { harnessId, workspaceId, cwd } = source;
+      const inheritPlan = plan ?? (adapter.planMode === 'native' ? !!source.state.plan?.active : !!source.planMode);
+      const preset = source.configuration.agentPreset;
+      const configuration = selection ? { ...selection, ...(preset ? {agentPreset:preset} : {}) } : source.configuration;
+      // Even a one-click fork is a new native session. Check the live catalog before reserving it.
+      const catalog = await adapter.catalog().catch(() => { throw new StoreError('configuration_unavailable', 409); });
+      const choice = selection ? configuration : adapter.normalizeConfiguration?.(configuration) ?? configuration;
+      const model = catalog.models.find(value => value.id === choice.modelId);
+      if (catalog.id !== harnessId || !catalog.available || !model || !catalog.permissions.some(value => value.id === choice.permissionId) ||
+        (model.reasoningEfforts?.length ? !model.reasoningEfforts.some(e => e.id === choice.reasoningEffort) : choice.reasoningEffort !== undefined) ||
+        (preset !== undefined && !catalog.presets?.some(value => value.id === preset && value.available)))
+        throw new StoreError('configuration_unavailable', 409);
       // A displayed message or a marker from another conversation is not evidence of a completed turn.
       const state = await adapter.state(source.binding, runId, 'fork');
       this.tasks.assertOpen();
       const current = this.bindings.conversation(sourceId);
       this.gate.assertDispatchable(current);
-      if (current.binding?.id !== source.binding.id || state.status !== 'idle' || current.state.status !== 'idle' ||
-        !state.configurationVerified || state.pendingInputs || this.gate.busy(sourceId) || !this.observation.messageAllowed(current))
+      if (current.binding?.id !== source.binding.id || !state.configurationVerified)
         throw new StoreError('fork_source_unavailable', 409);
-      if (state.terminalRunId !== runId || state.terminalStatus !== 'completed') throw new StoreError('fork_turn_unavailable', 409);
+      if (state.terminalRunId !== runId || !state.terminalStatus ||
+        (state.runId === runId && ['waiting','running','unknown'].includes(state.status))) throw new StoreError('fork_turn_unavailable', 409);
       this.store.storage.assertRoom();
-      const { harnessId, workspaceId, cwd, configuration } = source;
-      const ticket = this.store.createConversation({ id, harnessId, workspaceId, cwd, configuration }, { sourceId, runId });
+      const ticket = this.store.createConversation({ id, harnessId, workspaceId, cwd, configuration }, { sourceId, runId },
+        {request, plan:adapter.planMode === 'per-turn' && inheritPlan});
       if (!ticket.created) throw new StoreError('fork_unconfirmed', 409);
       this.gate.beginPreparing(id);
       try {
@@ -147,8 +202,11 @@ export class Creation {
           if (value.id === source.binding!.id || this.store.conversationForNative(harnessId, value.id))
             throw new HarnessError('fork_identity_mismatch');
           this.store.saveBinding(id, value);
-        });
+        }, {configuration, plan:inheritPlan, status:state.terminalStatus});
         if (this.bindings.conversation(id).binding?.id !== binding.id) throw new HarnessError('fork_identity_mismatch');
+        // Reads started before setup completed cannot attest to the final configuration.
+        this.observation.bumpState(id);
+        this.store.confirmFork(id);
         await this.observation.observe(id);
         await this.observation.sync(id);
       } catch (error) {
@@ -160,7 +218,7 @@ export class Creation {
           this.store.deletions.complete(id);
           throw new StoreError(error.code, 409);
         }
-        const reason = error instanceof HarnessError && error.code === 'codex_configuration_mismatch' ? error.code : 'conversation_preparation_incomplete';
+        const reason = error instanceof HarnessError && error.code.endsWith('configuration_mismatch') ? error.code : 'conversation_preparation_incomplete';
         this.store.setConversationState(id, { readiness: 'blocked', error: reason });
         throw new StoreError('fork_unconfirmed', 409);
       } finally {

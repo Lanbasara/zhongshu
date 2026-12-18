@@ -227,7 +227,13 @@ export interface HarnessAdapter {
   /** Persist the identity immediately, before later model/permission setup can fail. */
   create(input: { cwd: string; configuration: Configuration; title?: string; preparedId?: string }, onBound: (binding: Binding) => void): Promise<Binding>;
   /** Copy a verified, completed turn prefix into a new independent conversation. Never send input. */
-  fork?(source: Binding, runId: string, title: string, onBound: (binding: Binding) => void): Promise<Binding>;
+  fork?(source: Binding, runId: string, title: string, onBound: (binding: Binding) => void, options?: {
+    configuration: Configuration; plan: boolean; status: NonNullable<NativeState['terminalStatus']>;
+  }): Promise<Binding>;
+  /** Only the Host can prove a turn ended. The newest ended turn can precede the active one. */
+  forkPoints?(source: Binding, runIds: string[]): Promise<import('../shared/workbench.ts').ForkPoints>;
+  /** Complete setup on a verified existing identity, never issue a second fork request. */
+  finishFork?(child: Binding): Promise<void>;
   /** A target may precede the current/latest run (for example a later native notification turn). Never infer its terminal result from that ordering. */
   state(binding: Binding, targetRunId?: string, purpose?: 'fork'): Promise<NativeState>;
   history(binding: Binding, olderCursor?: string, limit?: number): Promise<HistoryPage>;

@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { ServerResponse } from 'node:http';
 import { z } from 'zod';
+import { forkPointsSchema, forksSchema } from '../shared/workbench.ts';
 import { attentionSchema, conversationManagementSchema, conversationSearchSchema, createConversationSchema, enqueueOperationSchema, forkConversationSchema, historyCursorSchema, historyPageSchema, identifierSchema, queueCommandSchema, storageSchema, workbenchConfigurationSchema,
   subagentHistorySchema, subagentIdSchema, subagentListSchema, subagentStopResponseSchema, answerRequestSchema, requestAnswerResponseSchema, requestIdSchema, conversationResponseSchema,
   workspaceAddSchema, workspaceBrowseSchema, workspaceDirectoryListSchema, workspaceIdSchema, workspaceManagementSchema } from '../shared/workbench.ts';
@@ -359,11 +360,27 @@ export function createWorkbenchHttp(workbench: Workbench, input: Partial<z.input
         const conversation = await workbench.setPlan(id, input.active);
         return json(reply, conversationResponseSchema.parse({ conversation: conversationView(conversation, workbench.unread([conversation]).has(conversation.id), workbench.planOf(conversation)) }));
       });
+      privateApp.get('/conversations/:id/forks', async (request, reply) => {
+        const { id } = parse(uuidParams, request.params);
+        const { beforeId } = parse(z.object({beforeId:z.uuid().optional()}).strict(),request.query);
+        const page = workbench.directForks(id,beforeId);
+        return json(reply,forksSchema.parse({...page,conversations:page.conversations.map(value => view(value))}));
+      });
+      privateApp.post('/conversations/:id/fork-points', {bodyLimit: 65536},async (request, reply) => {
+        parse(noQuery,request.query); const {id} = parse(uuidParams,request.params);
+        const { runIds } = parse(z.object({runIds:z.array(identifierSchema).max(200)}).strict(),request.body);
+        return json(reply,forkPointsSchema.parse(await workbench.forkPoints(id,runIds)));
+      });
+      privateApp.post('/conversations/:id/verify-fork', {bodyLimit: 4096},async (request, reply) => {
+        parse(noQuery,request.query); parse(noQuery,request.body);
+        const {id} = parse(uuidParams,request.params);
+        return json(reply,conversationResponseSchema.parse({conversation:view(await workbench.verifyFork(id))}));
+      });
       privateApp.post('/conversations/:id/fork', { bodyLimit: 4096 }, async (request, reply) => {
         parse(noQuery, request.query);
         const { id } = parse(uuidParams, request.params);
         const input = parse(forkConversationSchema, request.body);
-        const conversation = await workbench.fork(id, input.runId, input.id);
+        const conversation = await workbench.fork(id, input.runId, input.id, input);
         return json(reply, conversationResponseSchema.parse({ conversation: view(conversation) }));
       });
       privateApp.post('/conversations/:id/delete', { bodyLimit: 4096 }, async (request, reply) => {

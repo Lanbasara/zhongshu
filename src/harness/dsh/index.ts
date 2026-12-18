@@ -8,9 +8,8 @@ import { Connection, NativeRejection, readLaunchFile, type Interaction } from '.
 import { dshAutomations } from './automations.ts';
 import { parseInteraction, requestKey, toolCommand, type Parsed } from './requests.ts';
 import { LiveAssistant } from './live.ts';
-import { boundaryFrom, decodeModel, selectedModel, eventSchema, historyItems, identifier, inboxSenders, itemFrom, modelId, modelSchema, object, pageSchema, snapshotSchema, stateFrom, targetTurnRange, terminalStatusFrom, textBlocks, textContent, turnAt, usageFrom } from './native.ts';
-import type { Event } from './native.ts';
-import type { Snapshot, TurnOutline } from './native.ts';
+import { boundaryFrom, decodeModel, selectedModel, eventSchema, historyItems, identifier, inboxSenders, itemFrom, modelId, modelSchema, object, pageSchema, runId, snapshotSchema, stateFrom, targetTurnRange, terminalPoint, terminalStatusFrom, textBlocks, textContent, turnAt, usageFrom } from './native.ts';
+import type { Event, Snapshot, TurnOutline } from './native.ts';
 import { nativeSkill, resolveSkillInput, skillOptions, type NativeSkill } from '../skills.ts';
 
 const modelCatalog = z.object({ default: modelSchema.optional(), groups: z.array(z.object({ id: identifier, name: z.string().max(240), models: z.array(z.object({ id: identifier, name: z.string().max(240), reasoning: z.object({ efforts: z.array(z.object({ id: identifier, name: z.string().max(240) })).max(32), defaultEffort: identifier.optional() }).optional() })).max(300) })).max(100) });
@@ -173,13 +172,13 @@ export function createDshAdapter(options: { launchFile: string }): HarnessAdapte
   const remember = (binding: Binding, value: NativeState): NativeState => { lastStates.delete(binding.id); lastStates.set(binding.id, value); if (lastStates.size > 128) { const oldest = lastStates.keys().next().value; if (oldest) lastStates.delete(oldest); } return value; };
   const disconnectedState = (binding: Binding): NativeState => ({ ...unknown(), pendingInputs: lastStates.get(binding.id)?.pendingInputs ?? 0 });
 
-  async function snapshot(binding: Binding, limit = 30): Promise<Snapshot> {
+  async function snapshot(binding: Binding, limit = 30, activate = true): Promise<Snapshot> {
     checkBinding(binding);
     return new Promise<Snapshot>((resolve, reject) => {
       let cancel: (() => void) | undefined; let settled = false;
       const finish = (error?: unknown, value?: Snapshot) => { if (settled) return; settled = true; clearTimeout(timer); cancel?.(); if (error) reject(nativeError(error)); else if (value) resolve(value); };
       const timer = setTimeout(() => finish(new HarnessError('DSH_SNAPSHOT_TIMEOUT')), 15000);
-      void connection.follow(request(binding, { maxMessages: limit, assistantStream: true }), {
+      void connection.follow(request(binding, { maxMessages: limit, assistantStream: true, activate }), {
         item(value) { if (settled) return; try { const parsed = snapshotSchema.parse(value); if (parsed.header.id !== binding.id || parsed.header.cwd !== binding.cwd) throw new HarnessError('DSH_BINDING_MISMATCH'); finish(undefined, parsed); } catch (error) { finish(error); } },
         failed: finish,
       }).then(stop => { cancel = stop; if (settled) stop(); }).catch(finish);
@@ -199,48 +198,38 @@ export function createDshAdapter(options: { launchFile: string }): HarnessAdapte
     return records;
   }
 
-  async function state(binding: Binding, targetRunId?: string): Promise<NativeState> {
+  // A running turn may start before the latest message window. Only a complete
+  // open turn justifies looking one turn back for the latest fork point.
+  async function loadBoundary(binding: Binding, current: Snapshot) {
+    let bytes = Buffer.byteLength(JSON.stringify(current.records)); let pages = 0;
+    for (; !boundaryFrom(current) && current.hasMore && pages < 10; pages++) {
+      if (!current.projections.values.turnOutline?.length || !current.records.length) break;
+      const before = Math.min(...current.records.map(record => record.event.seq));
+      const page = pageSchema.parse(await connection.call('session/page', request(binding, { throughSeq: current.cursor, beforeSeq: before, maxMessages: 100 })));
+      if (!page.records.length || page.records.some(record => record.event.seq >= before)) throw new HarnessError('DSH_HISTORY_NO_PROGRESS');
+      bytes += Buffer.byteLength(JSON.stringify(page.records));
+      if (bytes > 8 * 1024 * 1024 || current.records.length + page.records.length > 20_000) throw new HarnessError('DSH_STATE_HISTORY_LIMIT');
+      current.records.unshift(...page.records); current.hasMore = page.hasMore;
+    }
+    return { bytes, pages, records: current.records };
+  }
+
+  async function state(binding: Binding, targetRunId?: string, purpose?: 'fork'): Promise<NativeState> {
     try {
-      let current = await snapshot(binding, 5); let bytes = Buffer.byteLength(JSON.stringify(current.records)); let pages = 0;
-      // A running turn may start before the latest message window. Read only enough
-      // durable events to prove its boundary; an exhausted bound remains unknown.
-      for (; !boundaryFrom(current) && current.hasMore && pages < 10; pages++) {
-        if (!current.projections.values.turnOutline?.length || !current.records.length) break;
-        const before = Math.min(...current.records.map(record => record.event.seq));
-        const page = pageSchema.parse(await connection.call('session/page', request(binding, { throughSeq: current.cursor, beforeSeq: before, maxMessages: 100 })));
-        if (!page.records.length || page.records.some(record => record.event.seq >= before)) throw new HarnessError('DSH_HISTORY_NO_PROGRESS');
-        bytes += Buffer.byteLength(JSON.stringify(page.records));
-        if (bytes > 8 * 1024 * 1024 || current.records.length + page.records.length > 20_000) throw new HarnessError('DSH_STATE_HISTORY_LIMIT');
-        current.records.unshift(...page.records); current.hasMore = page.hasMore;
-      }
-      let proofRecords = current.records;
-      let terminalStatus = terminalStatusFrom(binding.id, current, targetRunId);
-      const range = targetTurnRange(binding.id, current, targetRunId);
-      // Automatic notification turns may follow the user's accepted turn. Query
-      // that exact interval without importing old approvals into current state.
-      let before = range?.before;
-      while (!terminalStatus && range && before !== undefined && before > range.start && pages < 10) {
-        pages++;
-        const page = pageSchema.parse(await connection.call('session/page', request(binding, { throughSeq: current.cursor, beforeSeq: before, maxMessages: 100 })));
-        if (!page.records.length) break;
-        const cut = before;
-        if (page.records.some(record => record.event.seq >= cut) || new Set(page.records.map(record => record.event.seq)).size !== page.records.length) throw new HarnessError('DSH_HISTORY_NO_PROGRESS');
-        bytes += Buffer.byteLength(JSON.stringify(page.records));
-        if (bytes > 8 * 1024 * 1024) throw new HarnessError('DSH_STATE_HISTORY_LIMIT');
-        terminalStatus = terminalStatusFrom(binding.id, current, targetRunId, page.records);
-        if (terminalStatus) proofRecords = page.records;
-        before = Math.min(...page.records.map(record => record.event.seq));
-        if (!page.hasMore) break;
-      }
-      if (pages > 0) {
+      // Proving a cut must not wake the source to process queued work or recover a turn.
+      const activate = purpose !== 'fork';
+      let current = await snapshot(binding, 5, activate);
+      const proof = await loadBoundary(binding, current);
+      let terminalStatus = targetRunId ? (await cut(binding, current, targetRunId, proof))?.status : undefined;
+      if (proof.pages > 0) {
         // Paging can outlive an idle period. Recheck current execution after
         // looking up old evidence, without treating a later turn as that proof.
-        const latest = await snapshot(binding, 5);
+        const latest = await snapshot(binding, 5, activate);
         if (latest.cursor < current.cursor) throw new HarnessError('DSH_HISTORY_CHANGED');
         // Events that landed while paging extend the records already read; dropping those
         // would lose the turn start again and report a running turn as unknown.
         current = { ...latest, records: [...current.records, ...await recordsSince(binding, current.cursor, latest)], hasMore: current.hasMore };
-        terminalStatus = terminalStatusFrom(binding.id, current, targetRunId, proofRecords);
+        terminalStatus = terminalStatusFrom(binding.id, current, targetRunId, proof.records);
       }
       const result = stateFrom(binding, current);
       return remember(binding, { ...result, ...(terminalStatus ? { terminalRunId: targetRunId, terminalStatus } : {}) });
@@ -416,6 +405,106 @@ export function createDshAdapter(options: { launchFile: string }): HarnessAdapte
       return binding;
     } catch (error) { throw nativeError(error); }
   }
+
+  /** Read only the selected turn's interval. Older proof stays separate from the current execution state. */
+  async function cut(binding: Binding, current: Snapshot, target: string, proof = { records: current.records, pages: 0, bytes: 0 }) {
+    const range = targetTurnRange(binding.id, current, target);
+    if (!range) return;
+    let before = range.before;
+    let point = terminalPoint(binding.id, current, target, proof.records);
+    while (!point && proof.pages < 10 && before > range.start + 1) {
+      if (proof.records.some(r => r.event.seq === range.start)) break;
+      proof.pages++;
+      const older = pageSchema.parse(await connection.call('session/page', request(binding, {
+        throughSeq: current.cursor, beforeSeq: before, maxMessages: 100,
+      })));
+      if (!older.records.length) break;
+      const seqs = older.records.map(record => record.event.seq);
+      if (seqs.some(seq => seq >= before) || new Set(seqs).size !== seqs.length) throw new HarnessError('DSH_HISTORY_NO_PROGRESS');
+      proof.bytes += Buffer.byteLength(JSON.stringify(older.records));
+      if (proof.bytes > 8 * 1024 * 1024) throw new HarnessError('DSH_STATE_HISTORY_LIMIT');
+      proof.records = older.records;
+      point = terminalPoint(binding.id, current, target, proof.records);
+      if (!older.hasMore) break;
+      before = Math.min(...seqs);
+    }
+    return point;
+  }
+
+  const forkPoints: NonNullable<HarnessAdapter['forkPoints']> = async (source, ids) => {
+    const current = await snapshot(source, 100, false);
+    const proof = await loadBoundary(source, current);
+    const outline = current.projections.values.turnOutline ?? [];
+    const points = new Map<string, NonNullable<NativeState['terminalStatus']>>();
+    const boundary = boundaryFrom(current);
+    const latest = boundary && outline.at(boundary.openTurnStartSeq === null ? -1 : -2);
+    const candidate = latest && runId(source.id, latest.turn);
+    // Work backwards so adjacent requests share one page and the whole batch has a single read budget.
+    const requested = new Set(ids);
+    if (candidate) requested.add(candidate);
+    for (let index = outline.length - 1; index >= 0 && requested.size; index--) {
+      const id = runId(source.id, outline[index]!.turn);
+      if (!requested.delete(id)) continue;
+      const point = await cut(source, current, id, proof);
+      if (point) points.set(id, point.status);
+    }
+    const latestRunId = candidate && points.has(candidate) ? candidate : undefined;
+    return { latestRunId, points: Array.from(points, ([runId, status]) => ({ runId, status })) };
+  };
+
+  // DSH 0.2.2 session/fork creates a seeded main Agent without parentSession or origin.
+  // Check it passively before binding or changing settings, including on a later recovery.
+  async function setupFork(child: Binding, onBound?: (binding: Binding) => void) {
+    const current = await snapshot(child, 30, false);
+    const { header, projections: { values } } = current;
+    const { inheritedRunId, inheritedTurn, atSeq, endTime, endReason, initialPlan, inheritedPreset } = child.details;
+    const end = typeof inheritedRunId === 'string' && terminalPoint(child.id, current, inheritedRunId)?.end;
+    if (!header.isSeeded || header.origin || header.parentSession || values.turnOutline?.at(-1)?.turn !== inheritedTurn ||
+      !end || end.seq !== atSeq || end.time !== endTime || end.data.turn !== inheritedTurn || object(end.data.reason).kind !== endReason ||
+      !current.records.some(({ event }) => event.type === 'session/end-seed' && event.seq === end.seq + 1 &&
+        event.time === end.time && event.data.inherited === true)) throw new HarnessError('fork_identity_mismatch');
+    onBound?.(child);
+    const mismatch = new HarnessError('fork_configuration_mismatch');
+    if (typeof initialPlan !== 'boolean' || values.agentPreset !== inheritedPreset || values.subagentCatalog?.length ||
+      !values.inbox || stateFrom(child, current).pendingInputs || values.userQuestions?.active.length) throw mismatch;
+    try {
+      await connection.call('session/selectModel', { request: { sessionId: child.id, ...selectedModel(child.configuration) } });
+      if (values.permissions?.currentValue !== child.configuration.permissionId) {
+        const result = await connection.call('commands/execute', { agentId: child.id, line: `/permission ${child.configuration.permissionId}`, submittedAttachments: [] });
+        if (!z.object({ result: z.object({ kind: z.literal('success') }) }).safeParse(result).success) throw mismatch;
+      }
+      if ((!!values.plan?.active !== initialPlan || values.plan?.pending) && (await setPlan(child, initialPlan)).outcome !== 'accepted') throw mismatch;
+    } catch (error) { throw error instanceof NativeRejection ? mismatch : nativeError(error); }
+    const verified = await state(child);
+    if (!verified.configurationVerified || verified.pendingInputs || verified.plan?.pending || !!verified.plan?.active !== initialPlan ||
+      verified.runId !== inheritedRunId || verified.status !== 'idle') throw mismatch;
+  }
+
+  const fork: NonNullable<HarnessAdapter['fork']> = async (source, target, _title, onBound, options) => {
+    const original = await snapshot(source, 30, false);
+    const configuration = options?.configuration ?? source.configuration;
+    const preset = original.projections.values.agentPreset;
+    const point = await cut(source, original, target);
+    if (original.header.origin || original.header.parentSession || !stateFrom(source, original).configurationVerified ||
+      configuration.agentPreset !== source.configuration.agentPreset || !point || (options && options.status !== point.status))
+      throw new HarnessError('fork_rejected');
+    const selected = selectedModel(checkBinding({ ...source, configuration }).configuration);
+    let response: unknown;
+    try {
+      response = await connection.call('session/fork', { request: { sessionId: source.id, atSeq: point.end.seq } });
+    } catch (e) {
+      if (e instanceof NativeRejection && e.code === 'DSH_NATIVE_session/fork-unavailable') throw new HarnessError('fork_rejected');
+      throw e;
+    }
+    const id = z.object({ sessionId: identifier }).parse(response).sessionId;
+    if (id === source.id) throw new HarnessError('fork_identity_mismatch');
+    const child: Binding = { id, cwd: source.cwd, configuration: { ...configuration }, details: { ...selected,
+      inheritedTurn: point.turn, inheritedRunId: runId(id, point.turn), atSeq: point.end.seq, endTime: point.end.time,
+      endReason: object(point.end.data.reason).kind, initialPlan: options?.plan ?? !!original.projections.values.plan?.active,
+      ...(preset === undefined ? {} : { inheritedPreset: preset }) } };
+    await setupFork(child, onBound);
+    return child;
+  };
 
   async function history(binding: Binding, olderCursor?: string, limit = 30): Promise<HistoryPage> {
     try {
@@ -769,7 +858,7 @@ export function createDshAdapter(options: { launchFile: string }): HarnessAdapte
       const selected = selectedModel(configuration);
       return { ...configuration, modelId: modelId({ provider: selected.provider, model: selected.model }),
         ...(selected.reasoningEffort === undefined ? {} : { reasoningEffort: selected.reasoningEffort }) };
-    }, prepareDraft, skills: async binding => skillOptions(await skillCatalog(binding)), create, state, history, submit, submitQueued: submit, readImage, reconcile, stop, watch,
+    }, prepareDraft, skills: async binding => skillOptions(await skillCatalog(binding)), create, fork, forkPoints, finishFork: setupFork, state, history, submit, submitQueued: submit, readImage, reconcile, stop, watch,
     subagents, subagentHistory, observeSubagent, stopSubagent, requests, answer, automations: schedules,
     async close() { closed = true; for (const dispose of [...subscriptions]) dispose(); lastStates.clear(); interactions.clear(); await connection.close(); } };
 }

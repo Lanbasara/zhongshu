@@ -15,7 +15,7 @@ import { createWorkbenchStore } from '../src/server/workbench-store.ts';
 import { Workbench } from '../src/server/workbench.ts';
 import { createWorkbenchHttp } from '../src/server/workbench-http.ts';
 import { WorkspaceRegistry } from '../src/server/workspace-registry.ts';
-import { attentionSchema, changeEventSchema, conversationListSchema, conversationStateSchema, heartbeatEventSchema, historyPageSchema, liveEventSchema, readyEventSchema, snapshotSchema, workbenchConfigurationSchema } from '../src/shared/workbench.ts';
+import { attentionSchema, changeEventSchema, conversationListSchema, conversationStateSchema, forksSchema, heartbeatEventSchema, historyPageSchema, liveEventSchema, readyEventSchema, snapshotSchema, workbenchConfigurationSchema } from '../src/shared/workbench.ts';
 
 const origin = 'https://workbench.example';
 const configuration = { modelId: 'synthetic-model', permissionId: 'workspace-write' };
@@ -199,6 +199,201 @@ test('a fork is a private, idempotent conversation with history but no new deliv
   assert.deepEqual(f.submissions, []);
 });
 
+test('fork checks the live catalog for inherited and custom settings and isolates the Plan choice at selection time', async t => {
+  const f = await fixture(t, {}, false, 'codex');
+  Object.assign(f.adapter, { planMode: 'per-turn' });
+  const source = f.seed(), id = randomUUID(), runId = 'turn1';
+  const path = '/conversations/' + source;
+  const child = '/conversations/' + id;
+  const selection = { modelId: 'alternate', reasoningEffort: 'high', permissionId: 'read-only' };
+  const post = (route: string, body: unknown) => f.request(route, { method: 'POST', body });
+  const fork = (options: object) => post(path + '/fork', { id, runId, plan: true, ...options });
+  const catalog = await f.adapter.catalog();
+  catalog.models.push({ id: 'alternate', label: 'Alternate', reasoningEfforts: [{ id: 'high', label: 'High' }] });
+  catalog.permissions.push({ id: 'read-only', label: 'Read', description: 'Synthetic' });
+  f.adapter.catalog = async () => catalog;
+  f.setState({ ...nativeState, runId, terminalRunId: runId, terminalStatus: 'completed' });
+  f.setHistory([{ id: 'plan', runId, text: 'Inherited proposal', kind: 'assistant', status: 'completed', plan: true }]);
+  let calls = 0;
+  f.adapter.fork = async (parent, turn, _title, bind, options) => {
+    calls++;
+    assert.equal(turn, runId);
+    assert.deepEqual(options, { configuration: selection, status: 'completed', plan: true });
+    const binding = { ...parent, configuration: options!.configuration, id: 'native-child' };
+    bind(binding);
+    return binding;
+  };
+  for (const field of [{ harnessId: 'dsh' }, { workspaceId: 'elsewhere' }, { agentPreset: 'ptc' }, { approvalPolicy: 'never' }]) {
+    assert.equal((await fork(field)).status, 400);
+    assert.equal((await fork({ selection: { ...selection, ...field } })).status, 400);
+  }
+  for (const override of [{ modelId: 'missing' }, { permissionId: ':danger-full-access' }, { reasoningEffort: 'low' }, { reasoningEffort: undefined }])
+    assert.equal((await fork({ selection: { ...selection, ...override } })).body.error, 'configuration_unavailable');
+  catalog.available = false;
+  assert.equal((await fork({})).body.error, 'configuration_unavailable');
+  assert.equal((await fork({ selection })).body.error, 'configuration_unavailable');
+  assert.equal(calls, 0);
+  assert.equal(f.store.getConversation(id), null);
+  catalog.available = true;
+  // The source switched Plan off while the fork dialog was open.
+  assert.equal((await post(path + '/plan', { active: true })).status, 200);
+  assert.equal((await post(path + '/plan', { active: false })).status, 200);
+  assert.equal((await fork({ selection })).status, 200);
+  const snapshot = snapshotSchema.parse((await f.request(child)).body);
+  assert.deepEqual(snapshot.conversation.configuration, selection);
+  assert.equal(snapshot.conversation.plan?.active, true);
+  assert.equal(snapshot.history.items[0]?.plan, true);
+  assert.equal(snapshot.planReady, undefined);
+  assert.equal((await fork({ selection, plan: false })).body.error, 'conversation_id_conflict');
+  assert.equal((await fork({ selection: { ...selection, permissionId: configuration.permissionId } })).body.error, 'conversation_id_conflict');
+  assert.equal(calls, 1);
+  assert.deepEqual(f.submissions, []);
+  const sent: unknown[] = [];
+  f.adapter.submit = async (binding, operation) => {
+    sent.push([binding.configuration, !!operation.plan]);
+    return { outcome: 'accepted', runId: 'next' };
+  };
+  for (const route of [child, path]) {
+    assert.equal((await post(route + '/operations', { id: randomUUID(), type: 'message', payload: { text: 'Continue' } })).status, 202);
+    await eventually(() => sent.length === (route === child ? 1 : 2));
+  }
+  assert.deepEqual(sent, [[selection, true], [configuration, false]]);
+});
+
+test('header and turn forks keep the selected cutoff when the waiting fourth turn ends during creation', async t => {
+  const f = await fixture(t, {}, false, 'codex');
+  const source = f.seed(), path = '/conversations/' + source;
+  const root = f.store.getConversation(source)!.binding!.id;
+  const items: NativeItem[] = [1, 2, 3, 4].map(i => ({ id: 'item'+i, runId: 'turn'+i, text: 'mark'+i,
+    kind: 'assistant', status: 'completed', ...(i === 3 ? { plan: true } : {}) }));
+  let ended = false;
+  const history = new Map([[root, items]]);
+  const targets: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  Object.assign(f.adapter, { planMode: 'per-turn', earlyInput: 'current' });
+  f.adapter.state = async (binding, target) => {
+    if (binding.id !== root) return { ...nativeState, runId: history.get(binding.id)!.at(-1)!.runId };
+    return { ...nativeState, runId: 'turn4', status: ended ? 'idle' : 'waiting',
+      ...(target && (ended || target !== 'turn4') ? { terminalRunId: target, terminalStatus: 'completed' } : {}) };
+  };
+  f.adapter.history = async binding => ({ items: history.get(binding.id)!, olderCursor: null });
+  f.adapter.requests = async binding => binding.id === root && !ended ? [
+    { id: 'cx_approval', kind: 'approval', createdAt: 1, approval: { action: 'command', decisions: ['accept', 'cancel'] } },
+    { id: 'cx_question', kind: 'question', createdAt: 2, questions: [{ id: 'q', text: 'Which?', multiple: false, custom: true, options: [{ label: 'A' }] }] },
+  ] : [];
+  f.adapter.subagents = async binding => ({ agents: binding.id === root ?
+    [{ id: 'child-a', parentId: root, name: 'agent', status: 'running' }] : [] });
+  f.adapter.forkPoints = async () => ({ latestRunId: ended ? 'turn4' : 'turn3',
+    points: items.slice(0, ended ? 4 : 3).map(item => ({ runId: item.runId!, status: 'completed' })) });
+  f.adapter.fork = async (parent, turn, _title, bind) => {
+    targets.push(turn);
+    await gate;
+    const child = { ...parent, id: 'fork-' + turn };
+    history.set(child.id, items.slice(0, items.findIndex(item => item.runId === turn) + 1));
+    bind(child);
+    return child;
+  };
+  f.store.setPlanMode(source, true);
+  await f.workbench.reading(source, 'source-reader');
+  await eventually(() => f.workbench.snapshot(source).requests?.length === 2);
+  const entryId = randomUUID();
+  f.store.changeQueue(source, { action: 'add', entryId, content: { text: 'source only' } });
+  assert.equal((await f.workbench.subagents(source)).agents.length, 1);
+  const points = () => f.request(path + '/fork-points', { method: 'POST', body: { runIds: ['turn2', 'turn4'] } });
+  const { body } = await points();
+  assert.equal(body.latestRunId, 'turn3');
+  assert.ok(!body.points.some((p: {runId: string}) => p.runId === 'turn4'));
+  const fork = (runId: string) => f.request(path + '/fork', { method: 'POST', body: { id: randomUUID(), runId, plan: true } });
+  assert.equal((await fork('turn4')).body.error, 'fork_turn_unavailable');
+  const pending = [fork(body.latestRunId), fork(body.points.find((p: {runId: string}) => p.runId === 'turn2').runId)];
+  try {
+    await eventually(() => targets.length === 2);
+    ended = true;
+    assert.equal((await points()).body.latestRunId, 'turn4');
+  } finally { release(); }
+  const results = await Promise.all(pending);
+  for (const [index, result] of results.entries()) {
+    assert.equal(result.status, 200);
+    const id = result.body.conversation.id;
+    const child = snapshotSchema.parse((await f.request('/conversations/' + id)).body);
+    assert.equal(child.conversation.fork?.runId, 'turn' + (3 - index));
+    assert.deepEqual(child.history.items.map(item => item.text), ['mark1', 'mark2', 'mark3'].slice(0, 3 - index));
+    assert.equal(child.conversation.state.status, 'idle');
+    assert.deepEqual(child.operations, []);
+    assert.deepEqual(child.queue?.entries, []);
+    assert.equal(child.planReady, undefined);
+    assert.equal(child.requests, undefined);
+    assert.deepEqual((await f.workbench.subagents(id)).agents, []);
+    assert.throws(() => f.workbench.answerRequest(id, 'cx_approval', randomUUID(), { kind: 'approval', decision: 'accept' }), { code: 'request_not_found' });
+  }
+  assert.deepEqual(f.store.readQueue(source).entries.map(item => item.entryId), [entryId]);
+  assert.deepEqual(f.submissions, []);
+});
+
+test('a bound fork survives a restart, rejects changed inputs and cannot dispatch until verified', async t => {
+  const f = await fixture(t);
+  const source = f.seed(), id = randomUUID(), runId = 'turn-1';
+  const route = '/conversations/' + source + '/fork';
+  const child = '/conversations/' + id;
+  const input = { id, runId, selection: configuration, plan: true };
+  const post = { method: 'POST', body: input };
+  const verify = { method: 'POST', body: {} };
+  let forks = 0, finishes = 0;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  f.adapter.state = async () => ({ ...nativeState, runId, terminalRunId: runId, terminalStatus: 'completed' });
+  f.adapter.fork = async (parent, _run, _title, bind) => {
+    forks++;
+    bind({ ...parent, id: 'bound-child' });
+    await gate;
+    throw new Error('lost setup response');
+  };
+  f.adapter.finishFork = async binding => {
+    assert.equal(binding.id, 'bound-child');
+    if (++finishes === 1) throw new HarnessError('fork_configuration_mismatch');
+  };
+  const first = f.request(route, post);
+  try {
+    await eventually(() => !!f.store.getConversation(id)?.binding);
+    assert.equal((await f.request(route, post)).body.error, 'fork_unconfirmed');
+    assert.equal(forks, 1);
+  } finally { release(); }
+  assert.equal((await first).body.error, 'fork_unconfirmed');
+  assert.equal((await f.request(child+'/verify-fork', { ...verify, authenticated: false })).status, 401);
+  assert.equal((await f.request(child+'/verify-fork', { ...verify, headers: { 'x-csrf-token': '' } })).status, 403);
+  for (const change of [{ plan: false }, { selection: { ...configuration, permissionId: 'other' } }, { selection: undefined }]) {
+    assert.equal((await f.request(route, { ...post, body: { ...input, ...change } })).body.error, 'conversation_id_conflict');
+  }
+  assert.equal((await f.request('/conversations/'+randomUUID()+'/fork', post)).body.error, 'conversation_id_conflict');
+  assert.equal(finishes, 0);
+  assert.equal((await f.request(child+'/verify-fork', verify)).body.error, 'fork_configuration_mismatch');
+  // Even a passive read of valid settings does not finish the native setup.
+  await f.workbench.reading(id, 'fork-reader');
+  assert.equal(f.store.getConversation(id)?.readiness, 'blocked');
+  assert.equal((await f.request(child+'/operations', { method: 'POST',
+    body: { type: 'message', id: randomUUID(), payload: { text: 'must not send' } } })).status, 409);
+  assert.throws(() => f.store.changeQueue(id, { action: 'add', entryId: randomUUID(), content: { text: 'must not queue' } }),
+    { code: 'conversation_not_ready' });
+  assert.deepEqual(f.submissions, []);
+  await f.workbench.close();
+  const store = createWorkbenchStore(f.db);
+  const restarted = new Workbench(store, [{ id: 'fixture', label: 'Synthetic workspace', directory: '/operator-only/synthetic-workspace' }],
+    new Map([['dsh', f.adapter]]));
+  try {
+    await restarted.start();
+    assert.equal(store.getConversation(id)?.forkPending, true);
+    const recovered = await restarted.fork(source, runId, id, input);
+    assert.equal(recovered.readiness, 'ready');
+    assert.equal(recovered.binding?.id, 'bound-child');
+    assert.equal((await restarted.verifyFork(id)).id, id);
+    assert.equal(finishes, 2);
+    assert.equal(forks, 1);
+    assert.deepEqual(store.directForks(source).conversations.map(row => row.id), [id]);
+    assert.deepEqual(f.submissions, []);
+  } finally { await restarted.close(); }
+});
+
 test('fork waits for proof of a completed turn and protects the source during native creation', async t => {
   const f = await fixture(t, {}, false, 'codex');
   const source = f.seed(), runId = 'turn1';
@@ -209,7 +404,7 @@ test('fork waits for proof of a completed turn and protects the source during na
   f.adapter.fork = async () => { calls++; await gate; throw new HarnessError('fork_rejected'); };
   const fork = () => f.workbench.fork(source, runId, randomUUID());
   for (const state of [
-    { ...nativeState, terminalRunId: runId, terminalStatus: 'interrupted' as const },
+    { ...nativeState, status: 'waiting' as const, runId, terminalRunId: runId, terminalStatus: 'interrupted' as const },
     { ...nativeState, terminalRunId: 'wrong', terminalStatus: 'completed' as const },
     { ...nativeState, status: 'running' as const }, { ...nativeState, configurationVerified: false },
   ]) {
@@ -218,13 +413,16 @@ test('fork waits for proof of a completed turn and protects the source during na
   }
   assert.equal(calls, 0);
   f.setState({ ...nativeState, terminalRunId: runId, terminalStatus: 'completed' });
-  const pending = fork();
-  await eventually(() => calls === 1);
-  try { await assert.rejects(f.workbench.deleteConversation(source), { code: 'conversation_has_forks' }); }
-  finally { release(); }
-  await assert.rejects(pending, { code: 'fork_rejected' });
+  const post = (action: string, body: unknown) => f.request('/conversations/' + source + '/' + action, { method: 'POST', body });
+  const pending = post('fork', { id: randomUUID(), runId });
+  try {
+    await eventually(() => calls === 1);
+    assert.equal((await post('delete', { confirm: true })).body.error, 'conversation_has_forks');
+    assert.equal((await post('manage', { action: 'archive', archived: true })).status, 200);
+  } finally { release(); }
+  assert.equal((await pending).body.error, 'fork_rejected');
   assert.equal(f.store.hasForks(source), false);
-  f.store.setArchived(source, true, () => true);
+  assert.equal(f.store.getConversation(source)?.archived, true);
   await assert.rejects(fork(), { code: 'conversation_archived' });
   assert.equal(calls, 1);
 });
@@ -248,7 +446,7 @@ test('a mismatched native identity leaves no child or deletion lock, while an un
   assert.equal(f.store.hasForks(source), true);
 });
 
-test('nested and sibling forks have distinct titles and archived forks still protect their source', async t => {
+test('a stale deletion confirmation cannot bypass a new or archived direct fork', async t => {
   const f = await fixture(t, {}, false, 'codex');
   const source = f.seed(), runId = 'turn1';
   f.setState({ ...nativeState, runId, terminalRunId: runId, terminalStatus: 'completed' });
@@ -257,18 +455,61 @@ test('nested and sibling forks have distinct titles and archived forks still pro
     bind(binding);
     return binding;
   };
-  f.adapter.delete = async () => {};
+  const deleted: string[] = [];
+  f.adapter.delete = async binding => { deleted.push(binding.id); };
+  const path = (id: string) => '/conversations/' + id;
+  const list = async (id: string) => forksSchema.parse((await f.request(path(id) + '/forks')).body).conversations;
+  const remove = (id: string, confirm = true) => f.request(path(id) + '/delete', { method: 'POST', body: { confirm } });
+  assert.deepEqual(await list(source), []);
   const child = await f.workbench.fork(source, runId, randomUUID());
+  assert.deepEqual(await list(child.id), []);
   const nested = await f.workbench.fork(child.id, runId, randomUUID());
   const sibling = await f.workbench.fork(source, runId, randomUUID());
   assert.deepEqual([child, nested, sibling].map(c => c.title), [1, 2, 3].map(n => '<synthetic title> · 分叉 ' + n));
   assert.equal(nested.fork?.sourceId, child.id);
-  f.store.setArchived(nested.id, true, () => true);
-  await assert.rejects(f.workbench.deleteConversation(child.id), { code: 'conversation_has_forks' });
-  await f.workbench.deleteConversation(nested.id);
+  assert.equal((await f.request(path(nested.id) + '/manage', { method: 'POST', body: { action: 'archive', archived: true } })).status, 200);
+  assert.deepEqual((await list(source)).map(row => row.id), [sibling.id, child.id]);
+  assert.deepEqual((await list(child.id)).map(row => [row.id, row.archived]), [[nested.id, true]]);
+  for (const id of [source, child.id]) {
+    const refusal = await remove(id);
+    assert.deepEqual([refusal.status, refusal.body.error], [409, 'conversation_has_forks']);
+    assert.equal(f.store.deletions.get(id), null);
+  }
+  assert.equal((await remove(nested.id, false)).status, 400);
+  assert.deepEqual(deleted, []);
+  assert.equal((await remove(nested.id)).body.status, 'completed');
+  assert.deepEqual(deleted, [nested.binding!.id]);
+  assert.deepEqual(await list(child.id), []);
+  assert.deepEqual((await list(source)).map(row => row.id), [sibling.id, child.id]);
   await f.workbench.deleteConversation(child.id);
   await f.workbench.deleteConversation(sibling.id);
   assert.equal(f.store.hasForks(source), false);
+});
+
+test('a fork rechecks archive and deletion after native turn lookup, before reserving its child', async t => {
+  const f = await fixture(t, {}, false, 'codex');
+  const source = f.seed(), runId = 'turn1', path = '/conversations/' + source;
+  f.setState({ ...nativeState, runId, terminalRunId: runId, terminalStatus: 'completed' });
+  let calls = 0;
+  f.adapter.fork = async () => { calls++; throw new HarnessError('fork_rejected'); };
+  f.adapter.delete = async () => {};
+  const archive = (archived: boolean) => f.request(path + '/manage', { method: 'POST', body: { action: 'archive', archived } });
+  for (const action of ['archive', 'delete']) {
+    const paused = f.pauseNextState(), id = randomUUID();
+    const pending = f.request(path + '/fork', { method: 'POST', body: { id, runId } });
+    try {
+      await eventually(paused.entered);
+      const result = action === 'archive' ? await archive(true) :
+        await f.request(path + '/delete', { method: 'POST', body: { confirm: true } });
+      assert.equal(result.status, 200);
+    } finally { paused.release(); }
+    const refusal = await pending;
+    assert.equal(refusal.body.error, action === 'archive' ? 'conversation_archived' : 'conversation_deleted');
+    assert.equal(f.store.getConversation(id), null);
+    assert.equal(f.store.hasForks(source), false);
+    if (action === 'archive') assert.equal((await archive(false)).status, 200);
+  }
+  assert.equal(calls, 0);
 });
 
 test('draft preparation requires authentication and CSRF before native work and keeps native identity private', async t => {
@@ -328,6 +569,66 @@ test('skills and usage stay behind conversation authorization and skill identity
   assert.equal((await send({ ...payload, skills: [{ ...skill, id: 'b'.repeat(64) }] }, operationId)).status, 409);
   await eventually(() => f.submissions.length === 1);
   assert.deepEqual(f.submissions, [operationId]);
+});
+
+test('direct forks preserve DSH session-local turns across pages, nested forks and renames', async t => {
+  const f = await fixture(t);
+  const a = f.seed();
+  const turn = (session: string, n: number) => `dsh:${session}:turn:${n}`;
+  const sessions = ['B', 'C', 'D'];
+  f.adapter.state = async (binding, target) => ({
+    ...nativeState, runId: turn(binding.id, 105),
+    ...(target ? { terminalRunId: target, terminalStatus: 'completed' as const } : {}),
+  });
+  f.adapter.fork = async (parent, run, _title, bind) => {
+    const id = sessions.shift()!;
+    const binding = { ...parent, id, details: { inheritedRunId: turn(id, Number(run.split(':').at(-1))) } };
+    bind(binding);
+    return binding;
+  };
+  f.adapter.history = async (binding, cursor, limit = 50) => {
+    const end = Number(cursor ?? 105);
+    const start = Math.max(0, end - limit);
+    const items = Array.from({ length: end - start }, (_, i): NativeItem => ({
+      id: 'item-' + (start + i + 1), runId: turn(binding.id, start + i + 1), kind: 'assistant', text: 'synthetic', status: 'completed',
+    }));
+    return { items, olderCursor: start ? String(start) : null };
+  };
+  const url = (id: string) => '/conversations/' + id;
+  const fork = async (id: string, runId: string) => {
+    const created = await f.request(url(id) + '/fork', { method: 'POST', body: { id: randomUUID(), runId } });
+    assert.equal(created.status, 200);
+    return snapshotSchema.parse((await f.request(url(created.body.conversation.id))).body).conversation;
+  };
+  const parentRun = turn('private-native-binding', 12);
+  const b = await fork(a, parentRun);
+  const c = await fork(b.id, turn('B', 5));
+  const d = await fork(a, parentRun);
+  assert.deepEqual([b, c, d].map(row => row.title), [1, 2, 3].map(n => '<synthetic title> · 分叉 ' + n));
+  assert.deepEqual(b.fork, { sourceId: a, runId: parentRun, childRunId: turn('B', 12) });
+  assert.deepEqual(c.fork, { sourceId: b.id, runId: turn('B', 5), childRunId: turn('C', 5) });
+  assert.equal((await f.request(url(b.id) + '/manage', { method: 'POST', body: { action: 'rename', title: 'renamed' } })).status, 200);
+  const list = async (id: string) => forksSchema.parse((await f.request(url(id) + '/forks')).body).conversations;
+  assert.deepEqual((await list(a)).map(row => row.id), [d.id, b.id]);
+  assert.equal((await list(a))[1]?.title, 'renamed');
+  assert.deepEqual((await list(b.id)).map(row => row.id), [c.id]);
+  assert.deepEqual(await list(c.id), []);
+  assert.equal((await f.request(url(a) + '/forks', { authenticated: false })).status, 401);
+  assert.equal((await f.request(url(a) + '/forks?beforeId=' + c.id)).status, 400);
+  assert.equal((await f.request(url(randomUUID()) + '/forks')).status, 404);
+  const detail = snapshotSchema.parse((await f.request(url(b.id))).body);
+  assert.deepEqual(detail.conversation.fork, b.fork);
+  assert.ok(!detail.history.items.some(item => item.runId === c.fork?.runId));
+  let cursor = detail.history.olderCursor;
+  const runs: string[] = [];
+  for (let index = 0; cursor && index < 2; index++) {
+    const page = historyPageSchema.parse((await f.request(url(b.id) + '/history?cursor=' + encodeURIComponent(cursor))).body);
+    runs.push(...page.items.map(item => item.runId!));
+    cursor = page.olderCursor;
+  }
+  assert.equal(cursor, null);
+  assert.equal(runs.filter(run => run === c.fork?.runId).length, 1);
+  assert.equal(runs.filter(run => run === b.fork?.childRunId).length, 1);
 });
 
 test('workspace registration gates real HTTP and retains disk files, history and binding across removal', async t => {
@@ -768,4 +1069,148 @@ test('state-only changes say so on the stream, and the state endpoint carries no
   assert.equal((await f.request(`/conversations/${id}/state`, { authenticated: false })).status, 401);
   assert.equal((await f.request(`/conversations/${randomUUID()}/state`)).status, 404);
   assert.equal((await f.request(`/conversations/${id}/state?extra=1`)).status, 400);
+});
+
+for (const harness of ['codex', 'dsh'] as const) test(harness + ' nested forks rehydrate only proven input, images and citations on older native pages', async t => {
+  const f = await fixture(t, {}, false, harness);
+  const source = f.seed(), foreign = f.seed(), root = 'private-native-binding';
+  const path = (id: string) => '/conversations/' + id;
+  const post = (url: string, body: unknown) => f.request(url, { method: 'POST', body });
+  const dsh = harness === 'dsh';
+  const run = (session: string, n: number) => dsh ? 'dsh:' + session + ':turn:' + n : 'turn-' + n;
+  const item = (session: string, n: number) => dsh ? 'dsh:' + session + ':event:' + n : 'item-' + n;
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6ZAAAAABJRU5ErkJggg==','base64');
+  const quote = (itemId: string, text: string) => ({ type: 'quote' as const, itemId, text });
+  const submitted = (id: string, text: string, turn?: number) => {
+    const image = f.store.resources.put(id, text + '.png', Buffer.concat([png, Buffer.from(text)]));
+    const op = randomUUID();
+    f.store.enqueueOperation({ id: op, conversationId: id, type: 'message', payload: {
+      text, images: [image], references: [quote(item(root, 1), 'first answer')],
+    } });
+    f.store.claimOperation(op);
+    f.store.settleOperation(op, { outcome: 'accepted', runId: turn ? run(root, turn) : undefined });
+    return { image, op };
+  };
+  const original = submitted(source, 'original', 2), missing = submitted(source, 'no-turn');
+  const unrelated = submitted(foreign, 'unrelated', 2), later = submitted(source, 'later', 4);
+  const sessions = ['child', 'nested', 'sibling'];
+  f.adapter.state = async (binding, target) => ({
+    ...nativeState, runId: run(binding.id, binding.id === root ? 4 : 3),
+    ...(target ? { terminalRunId: target, terminalStatus: 'completed' as const } : {}),
+  });
+  f.adapter.fork = async (parent, _turn, _title, bind) => {
+    const id = sessions.shift()!;
+    const binding = { ...parent, id, details: { inheritedRunId: run(id, 3), ...(dsh ? { atSeq: 100, inheritedTurn: 3 } : {}) } };
+    bind(binding);
+    return binding;
+  };
+  f.adapter.history = async ({ id }, cursor, limit = 50) => {
+    const user = (seq: number, operationId: string): NativeItem => ({
+      id: item(id, seq), kind: 'user', runId: run(id, 2), status: 'completed', text: 'native input', operationId,
+    });
+    const items: NativeItem[] = [
+      { id: item(id, 1), kind: 'assistant', runId: run(id, 1), status: 'completed', text: 'first **answer** and [file_name](note.md)' },
+      user(2, original.op), user(3, later.op), user(4, unrelated.op), user(5, missing.op),
+      ...(dsh ? [user(101, original.op), { ...user(6, original.op), id: item('other', 6) }] : []),
+      { id: item(id, 7), kind: 'assistant', runId: run(id, 2), status: 'completed', text: '', imageSources: [{ data: png.toString('base64') }] },
+      { id: item(id, 8), kind: 'tool', runId: run(id, 2), status: 'completed', text: 'edited', fileEdits: ['note.md'] },
+      ...Array.from({ length: 110 }, (_, i): NativeItem => ({
+        id: 'reply-' + i, kind: 'assistant', runId: run(id, 3), status: 'completed', text: 'response ' + i,
+      })),
+    ];
+    const end = Number(cursor ?? items.length), start = Math.max(0, end - limit);
+    return { items: items.slice(start, end), olderCursor: start ? String(start) : null };
+  };
+  const fork = async (id: string, session: string) => {
+    const child = randomUUID();
+    const result = await post(path(id) + '/fork', { id: child, runId: run(session, 3) });
+    assert.equal(result.status, 200, result.body.error);
+    return child;
+  };
+  const child = await fork(source, root), nested = await fork(child, 'child');
+  assert.equal((await post(path(source) + '/manage', { action: 'archive', archived: true })).status, 200);
+  assert.equal((await post(path(source) + '/fork', { id: randomUUID(), runId: run(root, 3) })).body.error, 'conversation_archived');
+  const url = path(nested);
+  const snapshot = snapshotSchema.parse((await f.request(url)).body);
+  assert.deepEqual(snapshot.operations, []);
+  const history = async (id: string, session: string, latest: typeof snapshot.history) => {
+    const items = [...latest.items];
+    let cursor = latest.olderCursor;
+    while (cursor) {
+      const page = historyPageSchema.parse((await f.request(path(id) + '/history?cursor=' + encodeURIComponent(cursor))).body);
+      items.unshift(...page.items);
+      cursor = page.olderCursor;
+      if (!cursor) assert.deepEqual(page.turnFiles, [{ runId: run(session, 2), paths: ['note.md'], limited: false }]);
+    }
+    return items;
+  };
+  const items = await history(nested, 'nested', snapshot.history);
+  assert.equal(new Set(items.map(value => value.id)).size, items.length);
+  assert.equal(items.at(-1)?.text, 'response 109');
+  const reply = item('nested', 1), input = items[1]!;
+  assert.equal(input.text, 'original');
+  assert.deepEqual(input.references, [quote(reply, 'first answer')]);
+  for (const forged of items.slice(2, dsh ? 7 : 5)) {
+    assert.equal(forged.text, 'native input');
+    assert.equal(forged.images, undefined);
+    assert.equal(forged.references, undefined);
+  }
+  const resource = (id: string, owner = nested) => f.app.inject({ url: '/api/private/workbench' + path(owner) + '/resources/' + id, headers: { cookie: f.credentials.cookie } });
+  assert.deepEqual((await resource(input.images![0]!.id)).rawPayload, Buffer.concat([png, Buffer.from('original')]));
+  assert.deepEqual((await resource(items.find(value => value.id === item('nested', 7))!.images![0]!.id)).rawPayload, png);
+  for (const entry of [original, later, unrelated, missing]) assert.equal((await resource(entry.image.id)).statusCode, 404);
+  const send = (references: unknown[], images?: unknown[]) => post(url + '/operations', {
+    id: randomUUID(), type: 'message', payload: { text: 'continue', references, images },
+  });
+  for (const ref of [quote(reply, 'filename'), quote(input.id, 'first answer'), quote('future', 'later')])
+    assert.equal((await send([ref])).body.error, 'quote_source_changed');
+  assert.equal((await send([], [later.image])).status, 404);
+  let actual = '';
+  f.adapter.submit = async (_binding, operation) => { actual = operation.text; return { outcome: 'accepted', runId: run('nested', 4) }; };
+  assert.equal((await send([quote(reply, 'first answer and file_name'), quote(input.id, 'original')])).status, 202);
+  await eventually(() => !!actual);
+  assert.ok(actual.includes('[引用消息 ' + reply + ']\nfirst answer and file_name'));
+  assert.ok(actual.includes('[引用消息 ' + input.id + ']\noriginal'));
+  assert.equal(f.store.listOperations({ conversationId: nested }).length, 1);
+  assert.equal((await post(path(source) + '/manage', { action: 'archive', archived: false })).status, 200);
+  const sibling = await fork(source, root);
+  const list = async (id: string) => forksSchema.parse((await f.request(path(id) + '/forks')).body).conversations.map(row => row.id);
+  const remove = (id: string) => post(path(id) + '/delete', { confirm: true });
+  const attempts: string[] = [];
+  f.adapter.delete = async binding => {
+    attempts.push(binding.id);
+    if (attempts.length === 1) throw new HarnessError('codex_delete_unsupported');
+    if (attempts.length === 2) throw new HarnessError('codex_delete_unknown');
+  };
+  if (dsh) {
+    for (const id of [source, nested]) assert.equal((await remove(id)).body.error, 'conversation_delete_unsupported');
+    assert.deepEqual(attempts, []);
+    assert.deepEqual(await list(child), [nested]);
+  } else {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const failure = await remove(nested);
+      assert.ok(failure.status >= 400);
+      assert.equal(attempts.length, attempt);
+      assert.equal(f.store.deletions.get(nested)?.status, 'failed');
+      assert.deepEqual(await list(child), [nested]);
+      assert.equal((await remove(child)).body.error, 'conversation_has_forks');
+      assert.equal((await resource(input.images![0]!.id)).statusCode, 200);
+    }
+    assert.equal((await remove(nested)).body.status, 'completed');
+    assert.deepEqual(attempts, ['nested', 'nested', 'nested']);
+    assert.deepEqual(await list(child), []);
+    assert.equal((await resource(input.images![0]!.id)).statusCode, 404);
+  }
+  assert.deepEqual(await list(source), [sibling, child]);
+  for (const [id, session] of [[source, root], [child, 'child'], [sibling, 'sibling']] as const) {
+    const detail = snapshotSchema.parse((await f.request(path(id))).body);
+    assert.equal(detail.conversation.fork?.sourceId, id === source ? undefined : source);
+    const remaining = await history(id, session, detail.history);
+    const message = remaining[1]!;
+    assert.equal(message.text, 'original');
+    assert.deepEqual(message.references, [quote(item(session, 1), 'first answer')]);
+    assert.deepEqual((await resource(message.images![0]!.id, id)).rawPayload, Buffer.concat([png, Buffer.from('original')]));
+    const output = remaining.find(value => value.id === item(session, 7))!;
+    assert.deepEqual((await resource(output.images![0]!.id, id)).rawPayload, png);
+  }
 });

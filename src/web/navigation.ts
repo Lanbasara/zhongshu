@@ -2,11 +2,11 @@
 // the back gesture closes it before leaving the page. Native <dialog> elements are left to the browser, which closes
 // them on back by itself.
 import { useEffect, useId, useRef } from 'react';
-import { workspaceIdSchema } from '../shared/workbench.ts';
+import { identifierSchema, workspaceIdSchema, type Conversation } from '../shared/workbench.ts';
 
 export type Route =
   | { kind: 'home' }
-  | { kind: 'conversation'; id: string; notice?: string }
+  | { kind: 'conversation'; id: string; notice?: string; turn?: string }
   | { kind: 'new'; workspaceId?: string }
   | { kind: 'draft'; id: string }
   | { kind: 'schedule'; tab?: string }
@@ -17,11 +17,26 @@ const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 /** A conversation, optionally at the turn an agent notification points to (ADR 0021). */
 const conversationEntry = new RegExp(`^#(${uuid})(?::notice:(${uuid}))?$`);
 const draftEntry = new RegExp(`^#draft/(${uuid})$`);
+// A 1024-byte native identifier can occupy three times as many characters when escaped.
+const turnEntry = new RegExp(`^#(${uuid}):turn:(.{1,3072})$`);
 const tabbed = (name: string) => new RegExp(`^#${name}(?::([a-z]{1,32}))?$`);
 const scheduleEntry = tabbed('schedule');
 const settingsEntry = tabbed('settings');
 
+/** DSH assigns a new run ID to inherited items. Only the parent's ID belongs in the return address. */
+export function forkLocation(fork: NonNullable<Conversation['fork']>) {
+  return {
+    divider: fork.childRunId ?? fork.runId,
+    source: { kind: 'conversation' as const, id: fork.sourceId, turn: fork.runId },
+  };
+}
+
 export function parseRoute(hash: string): Route {
+  const target = turnEntry.exec(hash);
+  if (target) {
+    try { return { kind: 'conversation', id: target[1]!, turn: identifierSchema.parse(decodeURIComponent(target[2]!)) }; }
+    catch { return { kind: 'home' }; }
+  }
   const conversation = conversationEntry.exec(hash);
   if (conversation) return { kind: 'conversation', id: conversation[1]!, ...(conversation[2] ? { notice: conversation[2] } : {}) };
   const draft = draftEntry.exec(hash);
@@ -44,7 +59,7 @@ export function parseRoute(hash: string): Route {
 /** The address of a route; the home page has no fragment. A notice marker is never written back. */
 export function routeHash(route: Route): string {
   switch (route.kind) {
-    case 'conversation': return `#${route.id}`;
+    case 'conversation': return `#${route.id}` + (route.turn ? `:turn:${encodeURIComponent(route.turn)}` : '');
     case 'new': return `#new:${encodeURIComponent(route.workspaceId ?? '')}`;
     case 'draft': return `#draft/${route.id}`;
     case 'schedule': return route.tab && route.tab !== 'calendar' ? `#schedule:${route.tab}` : '#schedule';

@@ -46,7 +46,7 @@ export const subagentSummarySchema = z.object({
   unverified: z.number().int().min(0).max(subagentLimit), resultsPending: z.boolean(), revision: revisionSchema,
 }).strict();
 export const conversationSchema = z.object({
-  fork: z.object({ sourceId: z.uuid(), runId: identifierSchema }).strict().optional(),
+  fork: z.object({ sourceId: z.uuid(), runId: identifierSchema, childRunId: identifierSchema.optional() }).strict().optional(),
   id: z.uuid(), title: boundedText(200), harnessId: z.enum(['codex', 'dsh']), workspaceId: identifierSchema,
   configuration: configurationSchema, readiness: z.enum(['preparing', 'ready', 'blocked']),
   archived: z.boolean().default(false), state: stateSchema, error: boundedText(4096).nullable(), createdAt: revisionSchema,
@@ -120,7 +120,17 @@ export const createConversationSchema = z.object({
   configuration: configurationSchema, title: boundedText(200).min(1).optional(), preparationId: z.uuid().optional(),
 }).strict();
 export const conversationTitleSchema = boundedText(200).refine(title => !!title.trim() && !title.includes('\0'));
-export const forkConversationSchema = z.object({ id: z.uuid(), runId: identifierSchema }).strict();
+export const forkConversationSchema = z.object({
+  id: z.uuid(), runId: identifierSchema, plan: z.boolean().optional(),
+  selection: configurationSchema.omit({ agentPreset: true }).strict().optional(),
+}).strict();
+export type ForkInput = z.infer<typeof forkConversationSchema>;
+export const forkPointsSchema = z.object({
+  latestRunId: identifierSchema.optional(),
+  points: z.array(z.object({ runId: identifierSchema, status: z.enum(['completed','interrupted','failed']) }).strict()).max(201),
+}).strict();
+export type ForkPoints = z.infer<typeof forkPointsSchema>;
+export const forksSchema = z.object({ conversations: z.array(conversationSchema).max(100), next: z.uuid().nullable() }).strict();
 export const conversationManagementSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('rename'), title: conversationTitleSchema }).strict(),
   z.object({ action: z.literal('archive'), archived: z.boolean() }).strict(),

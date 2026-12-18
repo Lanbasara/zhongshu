@@ -8,7 +8,8 @@ import { markedWorkspacePath, workspaceImages, workspaceLink, workspaceLinks } f
 function render(item: string, text: string) {
   return renderToStaticMarkup(createElement(Streamdown, {
     mode: 'static', skipHtml: true,
-    remarkPlugins: [...Object.values(defaultRemarkPlugins), [workspaceImages, { conversation: 'test-conversation', item }]],
+    remarkPlugins: [...Object.values(defaultRemarkPlugins), [workspaceImages, { conversation: 'test-conversation', item }], workspaceLinks],
+    components: { a: ({ href, children }) => createElement('a', { href }, children) },
     children: text,
   }));
 }
@@ -18,6 +19,10 @@ test('workspace Markdown images keep per-message identity through the shared ren
   assert.ok(first.includes('item=first-message'));
   assert.ok(second.includes('item=second-message'));
   assert.ok(!second.includes('item=first-message'));
+  const byReference = render('image-reference', '![Plot][id] and [ordinary][id]\n\n[id]: plot.png');
+  assert.ok(byReference.includes('item=image-reference&amp;source=plot.png'), byReference);
+  assert.ok(byReference.includes('/__workspace/plot.png'), byReference);
+  assert.ok(!render('ordinary', '[ordinary][id]\n\n[id]: plot.png').includes('/workspace-image?'));
   const fenced = render('code-message','```md\n![Plot](plot.png)\n```');
   assert.ok(!fenced.includes('/workspace-image?'));
   assert.ok(!render('traversal','![Bad](../outside.png)').includes('/workspace-image?'));

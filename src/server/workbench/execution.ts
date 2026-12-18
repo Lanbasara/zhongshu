@@ -4,6 +4,7 @@ import type { Receipt } from '../../harness/types.ts';
 import { nativeText } from '../../shared/content.ts';
 import { imageUploadLimit, messageImageLimit } from '../../shared/image-limits.ts';
 import type { WorkbenchItem } from '../../shared/workbench.ts';
+import { matchesQuote } from '../message-markdown.ts';
 import { workspacePath } from '../resources.ts';
 import { StoreError, planView, type Conversation, type Operation, type OperationInput, type WorkbenchStore } from '../workbench-store.ts';
 import type { Bindings } from './bindings.ts';
@@ -52,7 +53,7 @@ export class Execution implements Participant {
       if (ref.type === 'file') await workspacePath(conversation.cwd, ref.path);
       else {
         const item = await this.observation.locateItem(conversation.id, ref.itemId).catch(() => undefined);
-        if (!item) throw new StoreError('quote_source_changed', 409);
+        if (!item || !matchesQuote(item, ref.text)) throw new StoreError('quote_source_changed', 409);
       }
     }
     let totalImageBytes = 0;
@@ -224,6 +225,7 @@ export class Execution implements Participant {
     if (this.bindings.adapters.get(conversation.harnessId)?.planMode !== 'per-turn' || !conversation.planMode) return false;
     const state = conversation.state;
     if (state.status !== 'idle' || !state.configurationVerified || !state.runId || state.pendingInputs) return false;
+    if (state.runId === (conversation.fork?.childRunId ?? conversation.fork?.runId)) return false;
     if (this.store.listOperations({ conversationId: conversation.id, status: 'queued', limit: 1 }).length || this.store.readQueue(conversation.id).entries.length) return false;
     const last = items.findLastIndex(item => item.plan && item.runId === state.runId && item.status === 'completed');
     return last >= 0 && !items.slice(last + 1).some(item => item.kind === 'user');

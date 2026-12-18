@@ -27,7 +27,10 @@ export const projectionsSchema = z.object({ asOfSeq: z.number().int().nonnegativ
   // Sub-agent projections: the parent's direct-child catalog and team; timing lives on each child.
   subagentCatalog: z.array(z.unknown()).max(2000).optional(), agentTeam: z.unknown().optional(), subagentTiming: z.unknown().optional(),
 }) });
-export const snapshotSchema = z.object({ type: z.literal('snapshot'), header: z.object({ id: identifier, cwd: z.string().max(4096).optional() }), cursor: z.number().int().nonnegative(), records: z.array(recordSchema).max(20000), hasMore: z.boolean(), projections: projectionsSchema, assistantStream: z.object({ revision: z.number().int(), activeAttempt: z.object({ attemptId: identifier, turn: z.number().int(), step: z.number().int(), nextIndex: z.number().int().nonnegative(), stream: z.array(z.unknown()).max(20000) }).optional() }).optional() });
+export const snapshotSchema = z.object({ type: z.literal('snapshot'), header: z.object({
+  id: identifier, cwd: z.string().max(4096).optional(), isSeeded: z.boolean().optional(),
+  parentSession: identifier.optional(), origin: z.literal('subagent').optional(),
+}), cursor: z.number().int().nonnegative(), records: z.array(recordSchema).max(20000), hasMore: z.boolean(), projections: projectionsSchema, assistantStream: z.object({ revision: z.number().int(), activeAttempt: z.object({ attemptId: identifier, turn: z.number().int(), step: z.number().int(), nextIndex: z.number().int().nonnegative(), stream: z.array(z.unknown()).max(20000) }).optional() }).optional() });
 export type Snapshot = z.infer<typeof snapshotSchema>;
 const usageTotals = z.object({ uncachedInputTokens: revisionSchema, outputTokens: revisionSchema, cacheReadTokens: revisionSchema, cacheWriteTokens: revisionSchema });
 const contextPressure = z.object({ projectedTokens: revisionSchema.optional(), pressureTokens: revisionSchema.optional(), contextWindow: revisionSchema.min(1).optional() });
@@ -124,17 +127,21 @@ export function targetTurnRange(session: string, snapshot: Snapshot, targetRunId
 export function terminalRunFrom(session: string, snapshot: Snapshot, targetRunId?: string, records = snapshot.records): string | undefined {
   return terminalStatusFrom(session, snapshot, targetRunId, records) ? targetRunId : undefined;
 }
-export function terminalStatusFrom(session: string, snapshot: Snapshot, targetRunId?: string, records = snapshot.records): NativeState['terminalStatus'] {
+export function terminalPoint(session: string, snapshot: Snapshot, targetRunId?: string, records = snapshot.records):
+  { end: Event; turn: number; status: NonNullable<NativeState['terminalStatus']> } | undefined {
   const range = targetTurnRange(session, snapshot, targetRunId);
   if (!range) return;
-  const record = records.find(({ event }) => event.type === 'turn/end' && event.data.turn === range.turn
-    && event.seq > range.start && event.seq < range.before && event.seq <= snapshot.cursor
-    && terminalReasons.has(String(object(event.data.reason).kind)));
-  if (!record) return;
-  const kind = object(record.event.data.reason).kind;
-  if (kind === 'completed') return 'completed';
-  if (kind === 'aborted' || kind === 'interrupted') return 'interrupted';
-  return 'failed';
+  const ends = records.filter(({ event }) => event.type === 'turn/end' && event.data.turn === range.turn
+    && event.seq > range.start && event.seq < range.before && event.seq <= snapshot.cursor);
+  if (ends.length !== 1) return;
+  const end = ends[0]!.event;
+  const kind = object(end.data.reason).kind;
+  if (typeof kind !== 'string' || !terminalReasons.has(kind)) return;
+  return { end, turn: range.turn, status: kind === 'completed' ? 'completed'
+    : kind === 'aborted' || kind === 'interrupted' ? 'interrupted' : 'failed' };
+}
+export function terminalStatusFrom(session: string, snapshot: Snapshot, targetRunId?: string, records = snapshot.records): NativeState['terminalStatus'] {
+  return terminalPoint(session, snapshot, targetRunId, records)?.status;
 }
 export function turnAt(outline: TurnOutline, seq: number): number | undefined {
   let low = 0; let high = outline.length - 1; let turn: number | undefined;
@@ -200,8 +207,13 @@ export function stateFrom(binding: Binding, snapshot: Snapshot): NativeState {
 function executionState(binding: Binding, snapshot: Snapshot): NativeState {
   if (snapshot.header.id !== binding.id || snapshot.header.cwd !== binding.cwd) throw new HarnessError('DSH_BINDING_MISMATCH');
   const values = snapshot.projections.values; const selected = selectedModel(binding.configuration);
-  const configurationVerified = sameModel(values.modelSelection?.next, selected) && (!values.modelSelection?.lastUsed || sameModel(values.modelSelection.lastUsed, selected)) && values.permissions?.currentValue === binding.configuration.permissionId
-    && (binding.configuration.agentPreset === undefined || values.agentPreset === binding.configuration.agentPreset);
+  // Until the first new turn, lastUsed describes the inherited turn, not the active model.
+  const inherited = snapshot.header.isSeeded && binding.details.inheritedTurn !== undefined
+    && values.turnOutline?.at(-1)?.turn === binding.details.inheritedTurn;
+  const preset = binding.configuration.agentPreset ?? binding.details.inheritedPreset;
+  const configurationVerified = sameModel(values.modelSelection?.next, selected) && (inherited || !values.modelSelection?.lastUsed || sameModel(values.modelSelection.lastUsed, selected)) && values.permissions?.currentValue === binding.configuration.permissionId
+    && (preset === undefined || values.agentPreset === preset)
+    && (binding.details.inheritedTurn === undefined || !!snapshot.header.isSeeded && !snapshot.header.origin && !snapshot.header.parentSession);
   const pendingInputs = (values.inbox?.['next-turn'].length ?? 0)
     + (values.inbox?.['next-step'].filter(input => !passiveContext(input)).length ?? 0);
   const boundary = boundaryFrom(snapshot);
@@ -221,6 +233,9 @@ function executionState(binding: Binding, snapshot: Snapshot): NativeState {
   }
   if (values.userQuestions?.active.length || (running && (approvals.size || questions.size))) return { status: 'waiting', runId: latestRun, pendingInputs, configurationVerified, reason: 'DSH 正在等你回答或批准。' };
   if (running) return { status: 'running', runId: latestRun, pendingInputs, configurationVerified };
+  if (latestRun && !terminalPoint(binding.id, snapshot, latestRun))
+    return { status: 'unknown', runId: latestRun, pendingInputs, configurationVerified, reason: '无法核实 DSH 最近一轮的结束状态。' };
+  if (inherited) return { status: 'idle', runId: latestRun, pendingInputs, configurationVerified };
   if (lastEnd === 'interrupted' || lastEnd === 'aborted') return { status: 'interrupted', runId: latestRun, pendingInputs, configurationVerified, reason: lastEnd === 'aborted' ? '本轮已停止；原生排队输入可能仍保留。' : 'DSH 进程中断了本轮；工具副作用需要单独核对。' };
   if (lastEnd && lastEnd !== 'completed') return { status: 'failed', runId: latestRun, pendingInputs, configurationVerified, reason: '原生本轮未正常完成。' };
   return { status: 'idle', runId: latestRun, pendingInputs, configurationVerified };
@@ -272,7 +287,14 @@ export function itemFrom(session: string, event: Event, live = false, inferredTu
   }
   if (event.type === 'approval/asked') return { ...base, kind: 'notice', text: 'DSH 请求审批。' };
   if (event.type === 'approval/decided' && data.outcome === 'unavailable') return { ...base, kind: 'notice', text: 'DSH 没有可用的审批处理入口；本次请求未获授权。', status: 'failed' };
-  if (event.type === 'turn/end' && object(data.reason).kind !== 'completed') return { ...base, kind: 'notice', text: object(data.reason).kind === 'interrupted' ? 'DSH 进程在本轮完成前退出，工具结果需核对。' : '原生本轮已停止或未正常完成。', status: 'failed' };
+  if (event.type === 'turn/end' && object(data.reason).kind !== 'completed') {
+    const kind = object(data.reason).kind;
+    if (typeof kind !== 'string' || !terminalReasons.has(kind))
+      return { ...base, kind: 'notice', text: '无法核实 DSH 本轮的结束状态。', status: 'unknown' };
+    const text = kind === 'interrupted' ? 'DSH 进程在本轮完成前退出，工具结果需核对。'
+      : kind === 'aborted' ? '本轮已停止。' : '原生本轮未正常完成。';
+    return { ...base, kind: 'notice', text, status: 'failed' };
+  }
 }
 export function historyItems(session: string, events: Event[], activeTurn?: number, outline: TurnOutline = [], cwd?: string): NativeItem[] {
   const items = new Map<string, NativeItem>();

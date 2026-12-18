@@ -69,7 +69,9 @@ test('permanent E04 controls reject once, preserve native state and reach real H
   }
   async function create(harnessId: string) {
     const id = randomUUID(); const title = 'E04-' + id;
-    assert.equal((await post('/conversations', { id, title, harnessId, workspaceId: 'a', configuration: { modelId: 'fixture-model', permissionId: 'fixture-write' } })).status, 202);
+    assert.equal((await post('/conversations', { id, title, harnessId, workspaceId: 'a', configuration: {
+      modelId: 'fixture-model', permissionId: 'fixture-write', reasoningEffort: 'low',
+    } })).status, 202);
     await until(async () => (await snapshot(id)).conversation.readiness === 'ready'); return { id, title };
   }
   const message = (id = randomUUID()) => ({ id, type: 'message', payload: { text: 'Synthetic E04 input' } });
@@ -95,6 +97,36 @@ test('permanent E04 controls reject once, preserve native state and reach real H
       assert.equal(accepted.submitCalls, 2); assert.deepEqual(accepted.operationIds, [edited.id]);
       assert.deepEqual(accepted.rejectedOperationIds, [rejected.id]); assert.equal(accepted.historyCount, 1);
       assert.equal(accepted.state.status, 'running');
+    }
+  });
+
+  await t.test('unknown fixture turns keep explicit older cuts without header fallback or replay', async () => {
+    for (const [harness, command, status] of [['codex', 'interrupt', 'interrupted'], ['dsh', 'fail', 'failed']] as const) {
+      const { id, title } = await create(harness);
+      const path = '/conversations/' + id;
+      const send = async (target: string) => {
+        assert.equal((await post('/conversations/' + target + '/operations', message())).status, 202);
+        await until(async () => (await snapshot(target)).conversation.state.status === 'running');
+        return (await snapshot(target)).conversation.state.runId;
+      };
+      const cut = await send(id);
+      control(command, title);
+      await until(async () => (await snapshot(id)).conversation.state.status === status);
+      const later = await send(id);
+      control('unverified-turn', title);
+      await until(async () => (await snapshot(id)).conversation.state.status === 'unknown');
+      assert.deepEqual(await (await post(path + '/fork-points', { runIds: [cut, later] })).json(), { points: [{ runId: cut, status }] });
+      const fork = (runId: string) => post(path + '/fork', { id: randomUUID(), runId });
+      assert.equal((await (await fork(later)).json()).error, 'fork_turn_unavailable');
+      control('reject-fork', title);
+      assert.equal((await (await fork(cut)).json()).error, 'fork_rejected');
+      const branch = (await (await fork(cut)).json()).conversation;
+      assert.equal(branch.state.status, 'idle');
+      const copy = await snapshot(branch.id);
+      assert.deepEqual(copy.operations, []);
+      assert.deepEqual([...new Set(copy.history.items.map((item: {runId: string}) => item.runId))], [cut]);
+      assert.notEqual(await send(branch.id), cut);
+      assert.equal((await snapshot(id)).conversation.state.status, 'unknown');
     }
   });
 

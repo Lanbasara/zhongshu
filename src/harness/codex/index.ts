@@ -14,7 +14,7 @@ import { nativeSkill, resolveSkillInput, skillOptions, type NativeSkill } from '
 const configuration = z.object({ modelId: nativeId, permissionId: nativeId, reasoningEffort: z.string().min(1).max(240).optional() });
 const workspace = z.string().min(1).max(4096).refine(path => isAbsolute(path) && normalize(path) === path && !path.includes('\0'));
 const titleSchema = z.string().min(1).max(200).refine(value => Buffer.byteLength(value) <= 200);
-const bindingSchema = z.object({ id: nativeId, cwd: workspace, configuration, details: z.object({ version: z.literal(1), approvalPolicy: z.enum(['never', 'on-request']), title: titleSchema.optional() }) });
+const bindingSchema = z.object({ id: nativeId, cwd: workspace, configuration, details: z.object({ version: z.literal(1), approvalPolicy: z.enum(['never', 'on-request']), title: titleSchema.optional(), inheritedRunId: nativeId.optional() }) });
 /** ADR 0016: full access never asks; every other permission asks when the agent needs more. Fixed at creation. */
 const approvalPolicyFor = (permissionId: string) => permissionId === ':danger-full-access' ? 'never' as const : 'on-request' as const;
 const operationSchema = z.object({ id: nativeId, text: z.string().max(256_000), skills: inputFields.skills, imageData: z.array(z.object({ mediaType: imageSchema.shape.mediaType, data: z.string().max(base64Length(imageUploadLimit)) })).max(imageCountLimit).optional() }).refine(v => v.text.trim() || v.imageData?.length);
@@ -37,6 +37,9 @@ const childThread = z.object({
 });
 const threadPage = z.object({ data: z.array(childThread).max(100), nextCursor: cursor.nullable() });
 const timedTurn = turn.extend({ startedAt: seconds.nullish(), completedAt: seconds.nullish() });
+// Unknown outcomes invalidate only their own turn. Keep IDs and paging strict.
+const indexedTurn = turn.extend({ status: turn.shape.status.or(z.literal('unknown')).catch('unknown') });
+const turnIndex = z.object({ data: z.array(indexedTurn).max(100), nextCursor: cursor.nullable() });
 const firstLine = (value: string, bytes: number) => { const line = value.trim().split('\n')[0] ?? ''; return Buffer.byteLength(line) <= bytes ? line : line.slice(0, Math.floor(bytes / 3)) + '…'; };
 const queuePage = z.object({ data: z.array(queuedMessage).max(100) });
 const userInput = (operation: z.infer<typeof operationSchema>) => [
@@ -56,6 +59,7 @@ function reason(error: unknown): string {
 function matches(binding: Binding, native: z.infer<typeof configuredThread>, workspaceToolsProfile?: string): boolean {
   return native.thread.id === binding.id && native.cwd === binding.cwd && native.model === binding.configuration.modelId
     && (native.activePermissionProfile?.id === binding.configuration.permissionId
+        && !(binding.details.inheritedRunId && binding.configuration.permissionId === ':workspace' && workspaceToolsProfile)
       || (binding.configuration.permissionId === ':workspace' && !!workspaceToolsProfile && native.activePermissionProfile?.id === workspaceToolsProfile))
     && native.approvalPolicy === binding.details.approvalPolicy
     && (binding.configuration.reasoningEffort === undefined || native.reasoningEffort === binding.configuration.reasoningEffort);
@@ -434,15 +438,47 @@ class CodexAdapter implements HarnessAdapter {
     return this.startThread(selected, onBound);
   }
 
-  async fork(source: Binding, runId: string, title: string, onBound: (binding: Binding) => void): Promise<Binding> {
+  async forkPoints(input: Binding, ids: string[]) {
+    const binding = parse(bindingSchema, input);
+    // The turn index is readable even for unloaded threads. Menu discovery must never resume the source.
+    const remaining = new Set(ids);
+    const points: import('../../shared/workbench.ts').ForkPoints['points'] = [];
+    let latestRunId: string | undefined;
+    let latestDecided = false;
+    const cursors = new Set<string>();
+    const deadline = performance.now() + 5000;
+    let next: string | undefined;
+    do {
+      const page = parse(turnIndex, await this.rpc.request('thread/turns/list', {
+        threadId: binding.id, limit: 100, sortDirection: 'desc', itemsView: 'notLoaded', ...(next ? { cursor: next } : {}),
+      }));
+      for (const value of page.data) {
+        const requested = remaining.delete(value.id);
+        if (value.status === 'inProgress') continue;
+        // Only a known in-progress turn permits looking back for the header shortcut.
+        const candidate = !latestDecided;
+        latestDecided = true;
+        if (value.status === 'unknown') continue;
+        if (candidate || requested) points.push({runId:value.id, status:value.status});
+        if (candidate) latestRunId = value.id;
+      }
+      if (!page.nextCursor || cursors.has(page.nextCursor)) break;
+      cursors.add(page.nextCursor); next = page.nextCursor;
+    } while ((!latestDecided || remaining.size) && performance.now() < deadline);
+    return { latestRunId, points };
+  }
+
+  async fork(source: Binding, runId: string, title: string, onBound: (binding: Binding) => void, options?: Parameters<NonNullable<HarnessAdapter['fork']>>[4]): Promise<Binding> {
     const parent = parse(bindingSchema, source);
-    return this.startThread({ cwd: parent.cwd, configuration: parent.configuration, title: parse(titleSchema, title) }, onBound,
-      { threadId: parent.id, lastTurnId: parse(nativeId, runId), approvalPolicy: parent.details.approvalPolicy });
+    const choice = options?.configuration ?? parent.configuration;
+    return this.startThread({ cwd: parent.cwd, configuration: choice, title: parse(titleSchema, title) }, onBound,
+      { threadId: parent.id, lastTurnId: parse(nativeId, runId), status:options?.status ?? 'completed' });
   }
 
   private async startThread(selected: { cwd: string; configuration: Configuration; title?: string }, onBound: (binding: Binding) => void,
-    fork?: { threadId: string; lastTurnId: string; approvalPolicy: string }): Promise<Binding> {
-    const approvalPolicy = fork?.approvalPolicy ?? approvalPolicyFor(selected.configuration.permissionId);
+    fork?: { threadId: string; lastTurnId: string; status: NativeState['terminalStatus'] }): Promise<Binding> {
+    // A fork is a new conversation under ADR 0016, even when the parent predates that policy.
+    const approvalPolicy = approvalPolicyFor(selected.configuration.permissionId);
     const config = { ...this.workspaceToolConfig(selected.configuration.permissionId),
       ...(selected.configuration.reasoningEffort ? { model_reasoning_effort: selected.configuration.reasoningEffort } : {}) };
     const params = { ...(Object.keys(config).length ? { config } : {}),
@@ -464,14 +500,20 @@ class CodexAdapter implements HarnessAdapter {
     let retained = false;
     try {
       if (fork) {
-        const child = z.object({ thread: z.object({ forkedFromId: nativeId }) }).safeParse(response);
+        const child = z.object({ thread: z.object({ forkedFromId: nativeId, status: threadStatus.optional() }) }).safeParse(response);
         if (!child.success || binding.id === fork.threadId || child.data.thread.forkedFromId !== fork.threadId)
           throw new HarnessError('fork_identity_mismatch');
         // Hosts that ignore the cutoff must not expose later turns or an empty thread.
         const latest = parse(z.object({ data: z.array(turn).max(1) }), await this.rpc.request('thread/turns/list', {
           threadId: binding.id, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded',
         })).data[0];
-        if (latest?.id !== fork.lastTurnId || latest.status !== 'completed') throw new HarnessError('fork_identity_mismatch');
+        if (latest?.id !== fork.lastTurnId || latest.status !== fork.status) throw new HarnessError('fork_identity_mismatch');
+        // A matching history is insufficient if the host also copied executable input.
+        const queue = parse(z.object({ data: z.array(z.unknown()).max(1), nextCursor: cursor.nullable() }),
+          await this.rpc.request('thread/queue/list', { threadId: binding.id, limit: 1 }));
+        if (child.data.thread.status?.type === 'active' || queue.data.length || queue.nextCursor)
+          throw new HarnessError('fork_identity_mismatch');
+        binding.details.inheritedRunId = fork.lastTurnId;
       }
       try { onBound(binding); } catch (error) {
         if (fork && error instanceof HarnessError && error.code === 'fork_identity_mismatch') throw error;
@@ -482,13 +524,13 @@ class CodexAdapter implements HarnessAdapter {
       if (!matches(binding, started, this.workspaceToolsProfile)) throw new HarnessError('codex_configuration_mismatch');
       // Naming the user's new conversation also materializes its native rollout before the first turn.
       if (selected.title) await this.rpc.request('thread/name/set', { threadId: binding.id, name: selected.title });
-      if (selected.configuration.permissionId === ':workspace' && this.workspaceToolsProfile) {
-        // Resuming with the managed networking override can reload an empty thread with host defaults.
-        // Persist the verified selection before releasing this new thread; later reads still detect drift.
-        if (started.activePermissionProfile?.id !== this.workspaceToolsProfile) throw new HarnessError('codex_configuration_mismatch');
+      if (fork || (selected.configuration.permissionId === ':workspace' && this.workspaceToolsProfile)) {
+        // The inherited last turn can carry the parent's configuration. Persist the verified selection
+        // before releasing this new thread. Never override an existing thread's settings on resume.
+        if (started.activePermissionProfile?.id !== params.permissions) throw new HarnessError('codex_configuration_mismatch');
         const effort = selected.configuration.reasoningEffort;
         parse(z.object({}).strict(), await this.rpc.request('thread/settings/update', {
-          threadId: binding.id, model: selected.configuration.modelId, permissions: this.workspaceToolsProfile,
+          threadId: binding.id, model: selected.configuration.modelId, permissions: params.permissions,
           approvalPolicy, ...(effort !== undefined ? { effort } : {}),
         }));
       }
@@ -503,11 +545,11 @@ class CodexAdapter implements HarnessAdapter {
     // Stop fetching on timeout without assuming the selected turn completed.
     const deadline = performance.now() + 5_000;
     for (let page = 0; purpose === 'fork' ? performance.now() < deadline : page < 10; page++) {
-      const turns = parse(z.object({ data: z.array(turn).max(100), nextCursor: cursor.nullable() }), await this.rpc.request('thread/turns/list', {
+      const turns = parse(turnIndex, await this.rpc.request('thread/turns/list', {
         threadId: binding.id, limit: 100, sortDirection: 'desc', itemsView: 'notLoaded', ...(next ? { cursor: next } : {}),
       }));
       const found = turns.data.find(value => value.id === target);
-      if (found) return found.status === 'inProgress' ? undefined : found.status;
+      if (found) return found.status === 'inProgress' || found.status === 'unknown' ? undefined : found.status;
       if (!turns.nextCursor) return undefined;
       if (cursors.has(turns.nextCursor)) throw new HarnessError('codex_history_no_progress');
       cursors.add(turns.nextCursor); next = turns.nextCursor;
@@ -523,7 +565,7 @@ class CodexAdapter implements HarnessAdapter {
       const terminalStatus = targetRunId ? await this.terminalRun(binding, targetRunId, purpose) : undefined;
       // Read the current run, queue and status after the target lookup. A later
       // native notification turn must not reuse an idle snapshot from before it.
-      const turns = parse(z.object({ data: z.array(turn).max(100), nextCursor: cursor.nullable() }), await this.rpc.request('thread/turns/list', { threadId: binding.id, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' }));
+      const turns = parse(turnIndex, await this.rpc.request('thread/turns/list', { threadId: binding.id, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' }));
       const latest = turns.data[0];
       let pendingInputs = 0; let next: string | undefined;
       for (let page = 0; page < 10; page++) {
@@ -536,6 +578,8 @@ class CodexAdapter implements HarnessAdapter {
       if (native.thread.id !== binding.id) throw new HarnessError('codex_native_identity_mismatch');
       const status = native.thread.status;
       const common = { pendingInputs, configurationVerified: verified, ...(latest ? { runId: latest.id } : {}), ...(terminalStatus ? { terminalRunId: targetRunId, terminalStatus } : {}) };
+      if (latest?.status === 'unknown' && status.type !== 'active')
+        return { ...common, status: 'unknown', reason: 'codex_state_unconfirmed' };
       if (!verified) {
         // A configuration mismatch still allows a positive read of native idleness.
         return { ...common, status: status.type === 'idle' && latest?.status !== 'inProgress' ? 'idle' : 'unknown', reason: 'codex_configuration_mismatch' };
@@ -543,6 +587,7 @@ class CodexAdapter implements HarnessAdapter {
       if (status.type === 'active') return { ...common, status: status.activeFlags?.length ? 'waiting' : 'running' };
       if (status.type === 'systemError') return { ...common, status: 'failed', reason: 'codex_native_failure' };
       if (status.type !== 'idle' || latest?.status === 'inProgress') return { ...common, status: 'unknown', reason: 'codex_state_unconfirmed' };
+      if (latest && latest.id === binding.details.inheritedRunId) return { ...common, status:'idle' };
       if (latest?.status === 'interrupted') return { ...common, status: 'interrupted', runId: latest.id };
       if (latest?.status === 'failed') return { ...common, status: 'failed', runId: latest.id };
       return { ...common, status: 'idle' };

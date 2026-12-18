@@ -131,10 +131,13 @@ export class Observation {
       ? this.store.queuedConversations(this.recoveryCursor)
       : this.store.recoverableConversations(this.recoveryCursor);
     for (const id of pending) {
-      if (this.runtimes.has(id) || this.gate.isDeleting(id)) { this.recoveryCursor = id; continue; }
+      if (this.runtimes.has(id) || this.gate.isDeleting(id) || this.gate.preparing(id)) { this.recoveryCursor = id; continue; }
       const conversation = this.bindings.conversation(id);
-      if (!conversation.binding && !conversation.nativePreparationId && conversation.readiness === 'preparing') {
-        this.store.setConversationState(id, { readiness: 'blocked', error: 'native_creation_result_unknown' });
+      if (conversation.forkPending || (!conversation.binding && !conversation.nativePreparationId && conversation.readiness === 'preparing')) {
+        // Only explicit verification may finish a bound fork. Never recreate an unbound one.
+        if (conversation.readiness !== 'blocked') this.store.setConversationState(id, {
+          readiness: 'blocked', error: conversation.binding ? 'fork_unconfirmed' : 'native_creation_result_unknown',
+        });
         this.recoveryCursor = id; continue;
       }
       if (!this.bindings.configured(conversation)) {
@@ -181,7 +184,7 @@ export class Observation {
     for (let number = 0; number < LOOKUP_PAGES; number++) {
       const page = await readPage(conversation, adapter, cursor);
       const item = page.items.find(value => value.id === itemId);
-      if (item) { this.history.remember(id, [item]); return item; }
+      if (item) return (await this.history.present(conversation, [item]))[0];
       if (!page.olderCursor) return undefined;
       cursor = page.olderCursor;
     }
@@ -344,14 +347,7 @@ export class Observation {
           runtime.generation++;
           if (change.type === 'item') {
             if (change.item.imageSources?.length) { this.scheduleSync(id); return; }
-            if (change.item.kind === 'user' && change.item.operationId) {
-              const operation = this.store.getOperation(change.item.operationId);
-              if (operation?.type === 'message' && operation.conversationId === id) {
-                change.item.text = operation.payload.text;
-                change.item.images = operation.payload.images;
-                change.item.references = operation.payload.references;
-              }
-            }
+            this.history.annotateInput(conversation, change.item);
             const prior = runtime.live.get(change.item.id);
             if (change.item.tool && prior?.tool) {
               change.item.tool = { ...prior.tool, ...change.item.tool, name: prior.tool.name };
@@ -423,12 +419,13 @@ export class Observation {
           const later = state.value.runId;
           const own = this.ledger.latestAcceptedMessage(id);
           // A copied turn is history, not a new automation delivery or an unread result.
-          if (later && later !== current.fork?.runId && later !== target && later !== state.value.terminalRunId && TERMINAL.has(state.value.status) &&
+          if (later && later !== (current.fork?.childRunId ?? current.fork?.runId) && later !== target && later !== state.value.terminalRunId && TERMINAL.has(state.value.status) &&
             (!own || own.runId === state.value.terminalRunId) && this.ledger.startedElsewhere(id, later)) {
             const verified = await adapter.state(current.binding!, later).catch(() => undefined);
             if (this.tasks.closed || this.runtimes.get(id) !== runtime) return;
             if (verified?.terminalRunId === later && verified.terminalStatus) state.value.latest = { runId: later, status: verified.terminalStatus };
           }
+          if (runtime.stateGeneration !== stateGeneration) { runtime.dirty = true; continue; }
           this.bindings.adapter(this.bindings.conversation(id));
           // Text can arrive faster than native reads. It invalidates history, not a
           // verified state read; newer state/invalidate events still fence both.

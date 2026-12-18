@@ -389,6 +389,9 @@ export const productMigrations: Migration[] = [{ version: 2, sql: `
   ALTER TABLE workbench_conversations ADD COLUMN fork_run TEXT;
   ALTER TABLE workbench_conversations ADD COLUMN fork_number INTEGER;
   CREATE UNIQUE INDEX workbench_forks ON workbench_conversations(fork_source, fork_number) WHERE fork_source IS NOT NULL;
+` }, { version: 31, sql: `
+  ALTER TABLE workbench_conversations ADD COLUMN fork_request TEXT;
+  ALTER TABLE workbench_conversations ADD COLUMN fork_pending INTEGER NOT NULL DEFAULT 0;
 ` }];
 
 /** Runs inside restoreDatabase's private staging transaction, before the database is published. */
