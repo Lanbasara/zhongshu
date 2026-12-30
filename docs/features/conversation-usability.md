@@ -67,6 +67,14 @@
 
 每次证据关联场景、版本/现场、前提、动作、独立预期、观察、对话/操作/调用/资源身份、未覆盖项与清理结果，按共同入口区分 PASS/FAIL/BLOCKED/UNCOVERED。异常先分清产品缺陷、驱动错误和缺少前提。清理前恢复注入、核对自有进程/资源归属并保留证据；pending 资源与用户文件不按临时上传项清理。产品完成仍需 U01 与相关分支合格及用户试用，不能用本页建立或通用测试通过签收。
 
+### U02 · Codex 在同一轮重试输出
+
+本分支用标准应用、Codex 适配器和独立的合成协议对端。按[共同入口](README.md#native真实接入分支)准备独占连接、空数据目录、合成工作区和浏览器。操作者提供能分步重放下列事件的对端及控制方式。不要在共享 Host 上制造断线。此分支验证消息收尾，不能证明真实模型重试或代替 U02 的 Markdown 样本。
+
+1. 从新对话向合成 Codex 发送一条短文本。对端在同一轮先输出助手消息 A，停在表格首行中途，保留未完成状态。核实页面已显示 A。
+2. 让对端以新消息编号 B 在同一轮输出完整表格和独有的结尾标记。先不收尾，观察页面最后一条助手消息已是 B。再让对端完成这一轮，原生最新页末条为 B，带 `phase=final_answer` 和完成时间，历史中没有 A。
+3. 核对页面末条仍是 B，表格和结尾保持完整，A 不再显示。独立读取当前对话快照，核对该轮已完成、`history.items` 中 B 只有一份、`history.liveItems` 中没有 A 或 B。刷新后再核对，发送一条新消息并确认新回复正常、旧片段未回来，对端共接收两次发送。记录收尾前后和刷新的条目顺序，按共同入口清理自有进程和数据。
+
 ### U11 本轮文件
 
 1. 按共同入口分别启动 Codex 和 DSH 真实测试实例。在合成工作区创建两个子目录，各放同名 `sample.tsx`。再准备 `read-only.md` 与 `manual.md`。Codex 在提示中明确要求用 `apply_patch`；DSH 要求每个文件先 `read` 再 `edit`（DSH 不允许未读先改，否则第一次 `edit` 失败，摘要会多出未成功项），或直接用 `write`。第一轮先编辑一个 `sample.tsx` 两次，再编辑另一目录的同名文件，并只读取 `read-only.md`。让 Agent 用 shell 另写 `shell-only.md`，同时由可信端修改 `manual.md`。独立核对磁盘结果及原生工具记录。
@@ -137,6 +145,7 @@
 
 - [共享内容契约](../../src/shared/content.ts)、[引用核对](../../src/server/workbench/execution.ts)、[消息内图片](../../src/server/workbench/transcript.ts)、[存储](../../src/server/workbench-store.ts)、[资源](../../src/server/resources.ts)负责内容、原操作身份、资源归属与原文件校验。
 - [Codex](../../src/harness/codex/index.ts) / [DSH](../../src/harness/dsh/index.ts)接原生图片输入、工具结构及文件图片读取；生成图片按原生能力处理，不由前端伪造。
+- [观察层](../../src/server/workbench/observation.ts)合并原生页与实时条目。用 `node --test --test-name-pattern='Codex retry' test/codex.test.ts test/workbench.test.ts` 检查最终答复标记、重试残留和并发更新。
 - [正文与工具组件](../../src/web/conversation-content.tsx)、[过程展示](../../src/web/patterns/process.tsx)、[对话级状态提示](../../src/web/patterns/conversation-attention.tsx)、[状态提示判定与原因文案](../../src/web/conversation-attention.ts)、[输入组件](../../src/web/composer.tsx)、[上传暂存](../../src/web/upload-drafts.ts)、[页面恢复](../../src/web/workbench.tsx)为实际页面入口。
 - 定向运行 `node --test test/markdown.test.ts test/resources.test.ts test/workbench.test.ts test/codex.test.ts test/dsh.test.ts`；资源测试覆盖认证/CSRF、归属、文件越界与符号链接、资源引用/回收、备份恢复、Markdown 原生读取及快照。它不证明真实模型识图或浏览器交互。
 

@@ -146,6 +146,8 @@ export function canCompact(state: NativeState): boolean {
   return state.configurationVerified && state.status === 'idle' && !state.pendingInputs && !state.plan?.pending;
 }
 export type HistoryPage = {
+  /** The newest item is an explicitly completed final answer. Internal to latest-page reconciliation. */
+  finalAnswerId?: string;
   /** Chronological within each page. Default is the latest page. */
   items: NativeItem[];
   olderCursor: string | null;

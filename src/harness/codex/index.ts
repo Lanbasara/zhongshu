@@ -632,7 +632,12 @@ class CodexAdapter implements HarnessAdapter {
       if (next && seen.has(next)) throw new HarnessError('codex_history_no_progress');
       if (next) seen.add(next);
     } while (next && entries.length < size && bytes < 8 * 1024 * 1024);
-    return { items: entries.reverse().map(entry => mapItem(entry.item, entry.turnId, binding.cwd, entry.completedAtMs === null && entry.item.type !== 'userMessage', typeof entry.completedAtMs === 'number')), olderCursor: next ?? null };
+    const newest = after === undefined ? entries[0] : undefined;
+    const finalAnswerId = newest?.item.type === 'agentMessage' && newest.item.phase === 'final_answer' &&
+      newest.item.text?.trim() && typeof newest.completedAtMs === 'number' ? newest.item.id : undefined;
+    const items = entries.reverse().map(entry => mapItem(entry.item, entry.turnId, binding.cwd,
+      entry.completedAtMs === null && entry.item.type !== 'userMessage', typeof entry.completedAtMs === 'number'));
+    return { items, olderCursor: next ?? null, ...(finalAnswerId ? { finalAnswerId } : {}) };
   }
 
   async readImage(_binding: Binding, path: string): Promise<string> {

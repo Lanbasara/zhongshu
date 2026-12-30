@@ -26,7 +26,10 @@ const RUNTIME_LIMIT = 64;
 
 /** The latest native page and in-flight items live only in memory (ADR 0014). */
 export type Tail = { items: NativeItem[]; olderCursor: string | null; at: number; error?: string };
-export type TailRead = { items: NativeItem[]; olderCursor: string | null; startedAt: number; usage?: ConversationUsage };
+export type TailRead = {
+  items: NativeItem[]; olderCursor: string | null; startedAt: number; usage?: ConversationUsage;
+  retry?: { finalAnswerId: string; beforeRead: ReadonlySet<NativeItem> };
+};
 type Runtime = {
   stop?: () => void; watching?: Promise<void>; syncing?: Promise<void>; reading?: Promise<void>;
   timer?: NodeJS.Timeout; retry?: NodeJS.Timeout; flush?: NodeJS.Timeout; release?: NodeJS.Timeout;
@@ -213,9 +216,30 @@ export class Observation {
     const conversation = this.bindings.conversation(id); const adapter = this.bindings.historyAdapter(conversation);
     if (!adapter) throw new StoreError('conversation_not_ready', 409);
     const startedAt = Date.now();
+    // Codex replaces the item object on each delta. Identity also fences updates in the same millisecond.
+    const live = this.runtimes.get(id)?.live;
+    const beforeRead = conversation.harnessId === 'codex' && live?.size ? new Set(live.values()) : undefined;
     const page = await readPage(conversation, adapter, undefined);
     this.tasks.assertOpen();
-    return { items: await this.history.present(conversation, page.items), olderCursor: page.olderCursor, startedAt, ...(page.usage ? { usage: page.usage } : {}) };
+    return { items: await this.history.present(conversation, page.items), olderCursor: page.olderCursor, startedAt,
+      ...(page.usage ? { usage: page.usage } : {}),
+      ...(page.finalAnswerId && beforeRead ? { retry: { finalAnswerId: page.finalAnswerId, beforeRead } } : {}) };
+  }
+  private retireRetries(runtime: Runtime, read: TailRead, present: ReadonlyMap<string, NativeItem>): boolean {
+    if (!read.retry) return false;
+    const final = read.items.at(-1);
+    if (!final?.runId || final.id !== read.retry.finalAnswerId || final.status !== 'completed' ||
+      runtime.live.get(final.id)?.runId !== final.runId || viewItem(final).kind !== 'assistant') return false;
+    // Map preserves first observation order. Only unfinished text preceding this answer can be superseded.
+    let retired = false;
+    for (const [key, live] of runtime.live) {
+      if (key === final.id) break;
+      if (live.runId !== final.runId || live.kind !== 'assistant' || live.status !== 'running' ||
+        !live.text || live.plan || live.images || present.has(key) || !read.retry.beforeRead.has(live)) continue;
+      this.retireLive(runtime, key);
+      retired = true;
+    }
+    return retired;
   }
   private applyTail(id: string, runtime: Runtime, read: TailRead): void {
     if (this.tasks.closed || this.runtimes.get(id) !== runtime || this.gate.isDeleting(id)) return;
@@ -227,6 +251,7 @@ export class Observation {
       if (overlap > 0 && overlap + items.length <= TAIL_LIMIT) { items = [...previous.items.slice(0, overlap), ...items]; olderCursor = previous.olderCursor; }
     }
     const present = new Map(items.map(item => [item.id, item]));
+    const retired = this.retireRetries(runtime, read, present);
     for (const [key, live] of runtime.live) {
       const item = present.get(key);
       if (!item) {
@@ -242,6 +267,7 @@ export class Observation {
     runtime.tail = { items, olderCursor, at: Date.now() };
     // Compared with the durable mark, not this runtime's previous page: a fresh runtime re-reading unchanged history announces nothing.
     const changed = this.store.markNative(id, pageMark(items, olderCursor));
+    if (retired && !changed) this.store.touch(id); // A state-only refresh would leave the old text on screen.
     // A run can finish before observation starts (a fast automation run in a new session); what it did is then only in
     // history, so a changed latest page is shown to the observers too (ADR 0021).
     if (changed) for (const listener of this.observedListeners) { try { listener(id, items); } catch { /* a matcher cannot break observation */ } }

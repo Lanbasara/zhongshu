@@ -394,6 +394,27 @@ test('Codex history requests latest native page and preserves stable older curso
   assert.equal(reads[1]?.params.cursor, 'opaque-native-older');
 });
 
+test('Codex retry cleanup requires an explicitly completed final answer at the newest history boundary', async t => {
+  const answer = { id: 'reply', type: 'agentMessage', text: 'answer', phase: 'final_answer' };
+  const entry = { turnId: 'run-1', item: answer, completedAtMs: 42 };
+  let data: unknown[] = [entry];
+  const p = await peer(t, request => request.method === 'thread/items/list' ? { data, nextCursor: null } : undefined);
+  const page = await p.adapter.history(saved);
+  assert.equal(page.finalAnswerId, answer.id);
+  assert.deepEqual(page.items, [{ id: answer.id, kind: 'assistant', runId: 'run-1', text: answer.text, status: 'completed' }]);
+  assert.equal((await p.adapter.history(saved, 'older')).finalAnswerId, undefined);
+  for (const entries of [
+    [userItem('next'), entry], [{ ...entry, completedAtMs: null }], [{ ...entry, completedAtMs: undefined }],
+    [{ ...entry, item: { ...answer, text: ' ' } }], [{ ...entry, item: { ...answer, type: 'plan' } }],
+    ...['commentary', 'partial_answer', 'unknown', null, undefined].map(phase => [{ ...entry, item: { ...answer, phase } }]),
+  ]) {
+    data = entries;
+    const history = await p.adapter.history(saved);
+    assert.equal(history.finalAnswerId, undefined);
+    assert.equal(history.items.length, entries.length);
+  }
+});
+
 test('Codex history widens requests for small items, narrows for large inline images, and reports unsupported legacy threads', async t => {
   // A synthetic native list: item N is large when N is in the large set; cursors are positions.
   const total = 60; const large = new Set([40, 41, 42]);
