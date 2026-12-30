@@ -1,15 +1,17 @@
-import { ArrowLeft, ChevronDown, ChevronRight, FileCode2, FileText, Folder, LoaderCircle, Maximize2, Minimize2, Pencil, Save } from 'lucide-react';
+import { ArrowLeft, ChevronDown, ChevronRight, FileCode2, FileSpreadsheet, FileText, Folder, LoaderCircle, Maximize2, Minimize2, Pencil, Save } from 'lucide-react';
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Streamdown, parseMarkdownIntoBlocks } from 'streamdown';
 import { z } from 'zod';
 import { referenceSchema } from '../shared/content.ts';
-import { RequestError, request } from './workbench-client.ts';
+import { previewKind, previewLimits, type PreviewKind } from '../shared/document-preview.ts';
+import { RequestError, request, requestDocumentBytes } from './workbench-client.ts';
+import { DocumentPreview } from './document-preview.tsx';
 import { WorkspaceReport } from './workspace-report.tsx';
 
 const listing = z.object({ files: z.array(z.object({ name: z.string(), path: z.string(), directory: z.boolean(), supported: z.boolean() })) });
 const fileSchema = z.object({ kind: z.enum(['markdown', 'text', 'html', 'source']), text: z.string(), version: z.string() });
 const statusSchema = z.object({ editable: z.boolean(), reason: z.string().nullable(), canPause: z.boolean().optional(), maintenance: z.enum(['online', 'paused', 'unknown', 'transition']).optional() });
-type File = z.infer<typeof fileSchema>;
+type File = z.infer<typeof fileSchema> | { kind: 'preview'; format: PreviewKind; bytes: Uint8Array };
 type Entry = z.infer<typeof listing>['files'][number];
 type OpenFile = { path: string; file: File; position: number };
 type FileTarget = { workspaceId: string; path: string };
@@ -27,6 +29,7 @@ const errors = new Map([
   ['file_reference_unavailable', '文件或目录不可用，可能已被移动或删除。'],
   ['file_reference_forbidden', '这个路径不在可读的工作区文件范围内。'],
   ['file_too_large', '文件超过此阅读器或编辑器的大小限制。'],
+  ['file_preview_invalid', '无法预览，文件格式不符、已损坏或受密码保护。'],
   ['file_encoding_unsupported', '此文件不是受支持的 UTF-8 文本。'],
   ['file_type_unsupported', '此类型暂不支持打开。'],
 ]);
@@ -120,8 +123,9 @@ export function WorkspaceReader({ workspaces, initialWorkspace, target, onTarget
   const dialog = useRef<HTMLDialogElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const largeMarkdown = useMemo(() => opened?.file.kind === 'markdown' &&
-    new TextEncoder().encode(opened.file.text).length > 64 * 1024, [opened?.file.kind, opened?.file.text]);
-  const dirty = editing && opened?.file.text !== draft;
+    new TextEncoder().encode(opened.file.text).length > 64 * 1024, [opened?.file]);
+  const editableFile = opened?.file.kind === 'markdown' || opened?.file.kind === 'text' ? opened.file : undefined;
+  const dirty = editing && !!editableFile && editableFile.text !== draft;
   const base = '/workspaces/' + encodeURIComponent(workspace);
   const fromTurn = target !== undefined;
 
@@ -268,7 +272,11 @@ export function WorkspaceReader({ workspaces, initialWorkspace, target, onTarget
     setError('');
     try {
       const source = requested ? '/workspaces/' + encodeURIComponent(requested.workspaceId) : base;
-      const file = await request(source + '/file?path=' + encodeURIComponent(path), fileSchema, { signal: abort.signal });
+      const url = source + '/file?path=' + encodeURIComponent(path);
+      const format = previewKind(path);
+      const file: File = format
+        ? { kind: 'preview', format, bytes: await requestDocumentBytes(url, previewLimits[format], abort.signal) }
+        : await request(url, fileSchema, { signal: abort.signal });
       if (abort.signal.aborted) return;
       resetEditor();
       if (requested && requested.workspaceId !== workspace) {
@@ -282,7 +290,10 @@ export function WorkspaceReader({ workspaces, initialWorkspace, target, onTarget
       else if (!preserveBack) setBack([]);
     } catch (reason) {
       if (abort.signal.aborted) return;
-      setError(message(reason));
+      setBrowsing(false);
+      const kind = previewKind(path);
+      setError(kind && reason instanceof RequestError && reason.code === 'file_too_large'
+        ? `文件过大，${kind.toUpperCase()} 预览上限为 ${previewLimits[kind] / 1024 / 1024} MiB。` : message(reason));
       if (requested && reason instanceof RequestError && ['file_reference_unavailable', 'file_reference_forbidden', 'file_type_unsupported'].includes(reason.code))
         onTargetUnavailable?.(requested);
     }
@@ -299,13 +310,13 @@ export function WorkspaceReader({ workspaces, initialWorkspace, target, onTarget
   useEffect(() => { if (target) openTarget(target); }, [target]);
 
   async function save() {
-    if (!opened || !status?.editable || busy || !dirty) return;
+    if (!opened || !editableFile || !status?.editable || busy || !dirty) return;
     const resumeAfterSave = status.maintenance === 'paused';
     setBusy(true);
     setError('');
     setNotice('');
     try {
-      const file = await request(base + '/file', fileSchema, { csrf, body: { path: opened.path, version: opened.file.version, text: draft } });
+      const file = await request(base + '/file', fileSchema, { csrf, body: { path: opened.path, version: editableFile.version, text: draft } });
       setOpened({ ...opened, file });
       setDraft(file.text);
       setNotice('已保存到工作区');
@@ -332,18 +343,18 @@ export function WorkspaceReader({ workspaces, initialWorkspace, target, onTarget
   }
 
   async function beginEdit() {
-    if (!opened || busy || opened.file.kind === 'html' || opened.file.kind === 'source') return;
+    if (!opened || !editableFile || busy) return;
     if (!status?.editable && !status?.canPause) return;
     setPreparingEditor(true);
     onExpand(true);
     try {
-      let file = opened.file;
+      let file = editableFile;
       if (!status.editable) {
         if (!await maintenance('pause')) return;
         setBusy(true);
         file = await request(base + '/file?path=' + encodeURIComponent(opened.path), fileSchema);
         setOpened({ ...opened, file });
-        if (file.version !== opened.file.version) setNotice('暂停前文件已变化，已载入工作区当前版本。');
+        if (file.version !== editableFile.version) setNotice('暂停前文件已变化，已载入工作区当前版本。');
       }
       setEditing(true);
       setDraft(file.text);
@@ -419,7 +430,8 @@ export function WorkspaceReader({ workspaces, initialWorkspace, target, onTarget
               if (entry.directory) { setError(''); setDirectory(entry.path); }
               else void open(entry.path);
             }}>
-            {entry.directory ? <Folder size={16}/> : /\.(?:html?|json|toml|ya?ml|ini)$/i.test(entry.name) ? <FileCode2 size={16}/> : <FileText size={16}/>}
+            {entry.directory ? <Folder size={16}/> : /\.(?:xlsx?|csv)$/i.test(entry.name) ? <FileSpreadsheet size={16}/>
+              : /\.(?:html?|json|toml|ya?ml|ini)$/i.test(entry.name) ? <FileCode2 size={16}/> : <FileText size={16}/>}
             <span>{entry.name}{directory && <small>{entry.path}</small>}</span>
             {entry.directory && <ChevronRight size={15}/>}
           </button></li>)}</ul>
@@ -439,7 +451,7 @@ export function WorkspaceReader({ workspaces, initialWorkspace, target, onTarget
       setBack(back.slice(0, -1));
     }}><ArrowLeft size={14}/>返回报告</button></div>}
     {opened?.file.kind === 'source' && <div className="workspace-reader-tools">源码 · 只读</div>}
-    {opened && opened.file.kind !== 'html' && opened.file.kind !== 'source' && <div className="workspace-reader-tools">
+    {opened && editableFile && <div className="workspace-reader-tools">
       {editing ? <>
         {opened.file.kind === 'markdown' && <button onClick={() => setPreview(!preview)}>{preview ? '原文' : '预览'}</button>}
         <button className="reader-action reader-primary" disabled={!dirty || !status?.editable || busy} onClick={() => void save()}><Save size={14}/>保存</button>
@@ -453,8 +465,10 @@ export function WorkspaceReader({ workspaces, initialWorkspace, target, onTarget
       <div className="workspace-reader-tools"><button disabled={busy} onClick={() => void leaveEditor(false)}>恢复 Agent</button></div>}
     {error && <p className="workspace-reader-feedback" role="alert">{error}</p>}
     {notice && <p className="workspace-reader-feedback" role="status">{notice}</p>}
+    {busy && pending.current && <div className="workspace-reader-tools" role="status"><LoaderCircle size={14} className="spin"/>正在打开文件…</div>}
     <div className="workspace-reader-content">
       {preparingEditor ? <p className="reader-editor-pending" role="status"><LoaderCircle size={16} className="spin" aria-hidden="true"/>正在暂停 Agent，确认后可编辑…</p>
+        : opened?.file.kind === 'preview' ? <DocumentPreview key={opened.path} format={opened.file.format} bytes={opened.file.bytes}/>
         : opened?.file.kind === 'html' ? <WorkspaceReport key={opened.path + ':' + opened.file.version + ':' + back.length}
         title={opened.path} text={opened.file.text} position={opened.position} navigate={navigate}/>
         : editing ? <>
@@ -462,7 +476,7 @@ export function WorkspaceReader({ workspaces, initialWorkspace, target, onTarget
           {preview && <MarkdownPreview text={draft} paginate={largeMarkdown}/>}
         </>
         : opened?.file.kind === 'markdown' && (!largeMarkdown || readingPreview) ? <MarkdownPreview text={opened.file.text} paginate={largeMarkdown}/>
-        : opened ? <pre>{opened.file.text}</pre> : attemptedPath ? (busy && <p className="reader-placeholder" role="status">正在打开文件…</p>)
+        : opened ? <pre>{opened.file.text}</pre> : attemptedPath || busy ? null
         : <p className="reader-placeholder">从顶部「工作区文件」选择要打开的文件。</p>}
     </div>
   </Panel>;

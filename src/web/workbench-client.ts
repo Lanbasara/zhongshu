@@ -16,8 +16,8 @@ export function sendRefused(reason: unknown): reason is RequestError {
   return reason instanceof RequestError && ([400, 413].includes(reason.status) || refusedCodes.has(reason.code));
 }
 const root = '/api/private/workbench';
-/** A bounded, same-origin read. An uncertain write is retried only with its original ID. */
-export async function request<T>(path: string, schema: z.ZodType<T>, options: { signal?: AbortSignal; body?: unknown; csrf?: string; timeoutMs?: number } = {}): Promise<T> {
+type Options = { signal?: AbortSignal; body?: unknown; csrf?: string; timeoutMs?: number };
+async function receive(path: string, options: Options, limit: number) {
   const response = await fetch(root + path, {
     method: options.body === undefined ? 'GET' : 'POST', cache: 'no-store',
     signal: AbortSignal.any([...(options.signal ? [options.signal] : []), AbortSignal.timeout(options.timeoutMs ?? 15_000)]),
@@ -26,13 +26,27 @@ export async function request<T>(path: string, schema: z.ZodType<T>, options: { 
   });
   const reader = response.body?.getReader(); if (!reader) throw new RequestError('empty_response');
   const parts: Uint8Array[] = []; let length = 0;
-  try { for (;;) { const part = await reader.read(); if (part.done) break; length += part.value.length; if (length > 12 * 1024 * 1024) { await reader.cancel(); throw new RequestError('response_too_large'); } parts.push(part.value); } }
+  try { for (;;) { const part = await reader.read(); if (part.done) break; length += part.value.length; if (length > limit) { await reader.cancel(); throw new RequestError('response_too_large'); } parts.push(part.value); } }
   finally { reader.releaseLock(); }
   const bytes = new Uint8Array(length); let offset = 0;
   for (const part of parts) { bytes.set(part, offset); offset += part.length; }
-  const value: unknown = JSON.parse(new TextDecoder().decode(bytes));
-  if (!response.ok) throw new RequestError(errorSchema.safeParse(value).data?.error ?? 'request_failed', response.status);
-  return schema.parse(value);
+  if (!response.ok) {
+    const value: unknown = JSON.parse(new TextDecoder().decode(bytes));
+    throw new RequestError(errorSchema.safeParse(value).data?.error ?? 'request_failed', response.status);
+  }
+  return { bytes, contentType: response.headers.get('Content-Type') };
+}
+
+/** A bounded, same-origin read. An uncertain write is retried only with its original ID. */
+export async function request<T>(path: string, schema: z.ZodType<T>, options: Options = {}): Promise<T> {
+  const { bytes } = await receive(path, options, 12 * 1024 * 1024);
+  return schema.parse(JSON.parse(new TextDecoder().decode(bytes)));
+}
+
+export async function requestDocumentBytes(path: string, limit: number, signal: AbortSignal) {
+  const { bytes, contentType } = await receive(path, { signal, timeoutMs: 60_000 }, limit);
+  if (contentType !== 'application/octet-stream') throw new RequestError('file_preview_invalid');
+  return bytes;
 }
 
 const prefix = 'zhongshu:draft:v1:';

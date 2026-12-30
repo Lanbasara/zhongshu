@@ -14,7 +14,7 @@
 | 刷新/关页/应用中断后恢复、草稿、连续回溯长历史与停机缺口 | [continuity](continuity.md)：R01–R07 | fixture；原生恢复与长历史需另跑真实分支 |
 | 完整图文对话、工具阅读、输入与引用、本轮文件、技能、用量、手动压缩、恢复接续 | [conversation-usability](conversation-usability.md)：U01–U16 | 两个真实 Harness、合成图片及工作区文件 |
 | 查看主 Agent 派生的子 Agent 与 DSH 团队，单独停止子 Agent | [subagents](subagents.md)：S01–S09 | fixture；原生派生、停止与团队需真实 Harness |
-| 工作区文件、只读 HTML 与条件保存 | [workspace-files](workspace-files.md) | 浏览器、合成报告与纯文本、两个真实 Harness |
+| 工作区文件、只读 HTML、PDF、Excel、CSV 与条件保存 | [workspace-files](workspace-files.md) | 文档预览可用 fixture，执行与保存协调另需两个真实 Harness |
 | 添加目录、管理、移除与恢复工作区登记 | [workspace-management](workspace-management.md) | fixture、两个真实 Harness、本地与 VPS 测试实例 |
 | 实例级插件发现、安装、启停、卸载与 Codex 更新 | [plugin-management](plugin-management.md)：P01–P06 | 浏览器、隔离的 Codex 与 DSH 原生环境 |
 | 开启推送、完成/失败/等待提醒、点击直达、设备管理与安装 | [notifications](notifications.md)：N01–N07 | 能连上推送服务的真实浏览器；触发分支需真实 Harness |

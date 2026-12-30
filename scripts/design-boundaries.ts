@@ -93,7 +93,7 @@ export function checkPublic(root: string) {
     if (allowed[name] !== sha(readFileSync(file))) throw new Error(`Build boundary: unreviewed public asset: ${name}`);
   }
 }
-export function productBoundary(root: string): Plugin {
+export function productBoundary(root: string, resources: ReadonlyMap<string, Buffer>): Plugin {
   return {
     name: 'zhongshu-product-boundary', apply: 'build', enforce: 'post',
     buildStart() { checkSources(root); checkPublic(root); },
@@ -102,12 +102,16 @@ export function productBoundary(root: string): Plugin {
         if (developmentOnly(id)) this.error(`Build boundary: development module entered product graph: ${id}`);
       }
       for (const name of Object.keys(bundle)) {
+        if (resources.has(name)) continue;
         if (developmentOnly(name) || !/^(index\.html|assets\/[^/]+\.(js|css))$/.test(name)) this.error(`Build boundary: unexpected web output: ${name}`);
       }
     },
     writeBundle(_options, bundle) {
       const entries: Record<string, string> = {};
       for (const name of Object.keys(bundle)) entries[`public/${name}`] = sha(readFileSync(resolve(root, 'dist/public', name)));
+      for (const [name, source] of resources) {
+        if (entries['public/' + name] !== sha(source)) this.error(`Build boundary: unexpected resource bytes: ${name}`);
+      }
       const publicFiles = files(resolve(root, 'src/web/public'));
       for (const path of publicFiles) entries[`public/${normalize(relative(resolve(root, 'src/web/public'), path))}`] = sha(readFileSync(path));
       writeFileSync(resolve(root, 'dist/web-inventory.json'), JSON.stringify(entries));

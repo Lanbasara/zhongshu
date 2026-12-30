@@ -1,7 +1,7 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm, mkdir, writeFile, symlink, realpath } from 'node:fs/promises';
+import { mkdtemp, rm, mkdir, writeFile, symlink, link, readFile, realpath, truncate } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { openDatabase, backupDatabase, restoreDatabase } from '../src/server/database.ts';
@@ -14,6 +14,8 @@ import { createWorkbenchHttp } from '../src/server/workbench-http.ts';
 import { decodeImage, workspacePath, workspaceFiles } from '../src/server/resources.ts';
 import { itemSchema, enqueueOperationSchema } from '../src/shared/workbench.ts';
 import type { HarnessAdapter } from '../src/harness/types.ts';
+import { previewLimits } from '../src/shared/document-preview.ts';
+import { readerDocuments } from './support/reader-documents.ts';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6ZAAAAABJRU5ErkJggg==','base64');
 async function fixture(t: TestContext) {
@@ -160,4 +162,42 @@ test('workspace documents enforce auth, CSRF, registered roots, format and path 
   assert.equal((await update('notes.md', original.json().version, { ...headers, 'x-csrf-token': '' })).statusCode, 403);
   assert.equal((await update('notes.md', original.json().version)).statusCode, 200);
   assert.equal((await read('notes.md')).json().text, 'changed');
+
+  const samples = readerDocuments();
+  for (const [name, bytes] of samples) await writeFile(join(work, name), bytes);
+  await writeFile(join(work, 'upper.CSV'), 'item,qty');
+  await writeFile(join(work, 'unknown.bin'), 'not a document');
+  const list = await app.inject({ url: url + 's', headers });
+  const supported = new Set(list.json().files.filter((item: { supported: boolean }) => item.supported).map((item: { name: string }) => item.name));
+  assert.ok(supported.has('upper.CSV'));
+  assert.ok(!supported.has('unknown.bin'));
+  assert.equal((await read('unknown.bin')).statusCode, 415);
+  for (const name of ['库存.xlsx', '库存.xls', '明细.csv', '清单.pdf']) {
+    assert.ok(supported.has(name));
+    const query = '?path=' + encodeURIComponent(name);
+    assert.equal((await app.inject({ url: url + query })).statusCode, 401);
+    assert.equal((await app.inject({ url: url.replace('/documents/', '/unregistered/') + query, headers })).statusCode, 404);
+    const file = await read(name);
+    assert.equal(file.statusCode, 200);
+    assert.equal(file.headers['content-type'], 'application/octet-stream');
+    assert.equal(file.headers['content-disposition'], 'attachment');
+    assert.equal(file.headers['cache-control'], 'no-store');
+    assert.equal(file.headers['x-content-type-options'], 'nosniff');
+    assert.deepEqual(file.rawPayload, samples.get(name));
+    assert.equal((await update(name, '0'.repeat(64))).json().error, 'file_read_only');
+    assert.deepEqual(await readFile(join(work, name)), samples.get(name));
+  }
+  await symlink(join(work, '库存.xls'), join(work, 'indirect.xls'));
+  await link(join(work, '库存.xlsx'), join(work, 'hard.xlsx'));
+  assert.equal((await read('indirect.xls')).statusCode, 409);
+  assert.equal((await read('hard.xlsx')).statusCode, 403);
+  assert.equal((await read('../清单.pdf')).statusCode, 403);
+  for (const [format, limit] of Object.entries(previewLimits)) {
+    assert.equal(limit, (format === 'pdf' ? 96 : 24) * 1024 * 1024);
+    const name = 'invalid.' + format;
+    await writeFile(join(work, name), Buffer.from([0, 1, 2]));
+    assert.equal((await read(name)).json().error, 'file_preview_invalid');
+    await truncate(join(work, name), limit + 1);
+    assert.equal((await read(name)).statusCode, 413);
+  }
 });

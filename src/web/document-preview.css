@@ -1,0 +1,44 @@
+.workspace-reader-content:has(> .reader-document) { padding:0; overflow:hidden; }
+.reader-document { display:flex; flex-direction:column; height:100%; font-size:var(--zs-type-control); font-variant-numeric:tabular-nums; }
+.reader-document > p,.reader-document .reader-placeholder { margin:var(--zs-space-4); }
+.reader-document [role=alert] { color:var(--zs-danger); }
+.reader-pages,.reader-zoom { display:flex; align-items:center; gap:var(--zs-space-1); }
+.reader-document .workspace-reader-tools { min-height:42px; line-height:var(--zs-line-control); }
+.reader-document .workspace-reader-tools button { padding:0 5px; height:var(--zs-control-default); min-width:var(--zs-control-compact); justify-content:center; }
+.reader-pages input { padding:2px 4px!important; width:4em; text-align:center; }
+.reader-dimensions { margin-right:auto; margin-left:var(--zs-space-1); padding-left:var(--zs-space-3); border-left:1px solid var(--zs-border-strong); }
+.reader-sheet-scroll,.reader-pdf-scroll { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; }
+.reader-sheet-scroll table { border-collapse:separate; border-spacing:0; width:max-content; min-width:100%; font-size:var(--zs-type-control); line-height:1.55; }
+.reader-sheet-scroll :is(td,th) { padding:7px 12px; border-right:1px solid var(--zs-line); border-bottom:1px solid var(--zs-line); }
+.reader-sheet-scroll td { min-width:6rem; max-width:22rem; white-space:pre-wrap; overflow-wrap:anywhere; vertical-align:top; }
+.reader-sheet-scroll td.is-number { text-align:right; }
+.reader-sheet-scroll th { position:sticky; font-size:var(--zs-type-caption); font-weight:500; color:var(--zs-text-muted); background:var(--zs-neutral-50); text-align:center; }
+.reader-sheet-scroll thead th { top:0; z-index:1; padding:4px 8px; }
+.reader-sheet-scroll th:first-child { left:0; width:3rem; min-width:3rem; }
+.reader-sheet-scroll thead th:first-child { z-index:2; }
+.reader-sheet-scroll tr:hover td { background:var(--zs-neutral-25); }
+.reader-sheet-scroll tr:hover :is(td:hover,th) { background:var(--zs-accent-soft); }
+.reader-sheets { display:flex; flex:none; gap:var(--zs-space-1); padding:0 var(--zs-space-2) env(safe-area-inset-bottom); overflow-x:auto; background:var(--zs-neutral-25); border-top:1px solid var(--zs-line); }
+.workspace-reader .reader-sheets button { white-space:nowrap; height:var(--zs-control-primary); border-radius:0; padding:0 var(--zs-space-3); color:var(--zs-text-muted); }
+.workspace-reader .reader-sheets button[aria-current=true] { background:var(--zs-surface); color:var(--zs-accent-text); font-weight:550; box-shadow:inset 0 -2px var(--zs-accent); }
+
+.reader-pdf-tools { justify-content:space-between; }
+.reader-pdf-scroll { padding:var(--zs-space-3); scrollbar-gutter:stable; background:var(--zs-surface-subtle); }
+.reader-pdf-page { position:relative; width:max-content; margin:0 auto; box-shadow:var(--zs-shadow-input); }
+.reader-pdf-page canvas { display:block; max-width:none; }
+/* Position only the selectable text runs created by PDF.js, including rotated pages. */
+.reader-pdf-text { position:absolute; inset:0; overflow:clip; line-height:1; transform-origin:0 0; text-size-adjust:none; --scale-round-x:1px; --scale-round-y:1px; }
+.reader-pdf-text[data-main-rotation="90"] { transform:rotate(90deg) translateY(-100%); }
+.reader-pdf-text[data-main-rotation="180"] { transform:rotate(180deg) translate(-100%,-100%); }
+.reader-pdf-text[data-main-rotation="270"] { transform:rotate(270deg) translateX(-100%); }
+.reader-pdf-text :is(span,br) { position:absolute; white-space:pre; color:transparent; cursor:text; transform-origin:0 0;
+  font-size:calc(var(--font-height, 0px) * var(--total-scale-factor) * var(--min-font-size, 1));
+  transform:rotate(var(--rotate, 0deg)) scaleX(var(--scale-x, 1)) scale(calc(1 / var(--min-font-size, 1))); }
+.reader-pdf-text ::selection { color:transparent; background:color-mix(in srgb,var(--zs-accent) 28%,transparent); }
+@media(max-width:759px) {
+  .reader-document .workspace-reader-tools { padding:2px 8px; }
+  .reader-document .workspace-reader-tools button,.workspace-reader .reader-sheets button { height:var(--zs-control-touch); min-width:var(--zs-control-primary); }
+  .reader-document .reader-pdf-tools > span { display:none; }
+  .reader-sheet-scroll td { max-width:17rem; }
+  .reader-pages input { width:3em; }
+}

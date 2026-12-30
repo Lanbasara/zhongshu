@@ -33,6 +33,7 @@ import { createHarnessAccounts } from '../../src/server/harness-accounts.ts';
 import { createAgentNotifications } from '../../src/server/agent-notifications.ts';
 import { createAutomations } from '../../src/server/automations.ts';
 import { itemSchema, stateSchema, subagentStatusSchema, teamSchema, usageSchema } from '../../src/shared/workbench.ts';
+import { writeReaderDocuments } from './reader-documents.ts';
 
 process.umask(0o077);
 const repository = fileURLToPath(new URL('../../', import.meta.url));
@@ -49,6 +50,7 @@ const cliSchema = z.object({
   /** tool-step: status given to the step that was running, and whether the new record is an empty completed tool record. */
   stepStatus: z.enum(['running', 'completed', 'failed', 'unknown']).optional(),
   empty: z.boolean().optional(),
+  documents: z.boolean().optional(),
 });
 const recordSchema = z.object({
   id: z.uuid(), title: z.string().max(200), harnessId: z.enum(['codex', 'dsh']),
@@ -78,9 +80,9 @@ function privateFile(path: string): void {
 }
 
 async function main() {
-  const args = parseArgs({ options: { root: { type: 'string' }, port: { type: 'string' }, title: { type: 'string' }, count: { type: 'string' }, chars: { type: 'string' }, 'storage-budget': { type: 'string' }, stepStatus: { type: 'string' }, empty: { type: 'boolean' }, help: { type: 'boolean' } }, allowPositionals: true, strict: true });
+  const args = parseArgs({ options: { root: { type: 'string' }, port: { type: 'string' }, title: { type: 'string' }, count: { type: 'string' }, chars: { type: 'string' }, 'storage-budget': { type: 'string' }, stepStatus: { type: 'string' }, empty: { type: 'boolean' }, documents: { type: 'boolean' }, help: { type: 'boolean' } }, allowPositionals: true, strict: true });
   if (args.values.help) {
-    console.log(`node test/support/feature-fixture.ts <${cliSchema.shape.command.options.join('|')}> --root ABSOLUTE_DIRECTORY [--port 4391] [--title TITLE] [--count 650 --chars 80] [--storage-budget 16GiB] [--stepStatus running|completed|failed|unknown] [--empty]`);
+    console.log(`node test/support/feature-fixture.ts <${cliSchema.shape.command.options.join('|')}> --root ABSOLUTE_DIRECTORY [--port 4391] [--title TITLE] [--count 650 --chars 80] [--storage-budget 16GiB] [--stepStatus running|completed|failed|unknown] [--empty] [--documents]`);
     return;
   }
   if (args.positionals.length !== 1) throw new Error('one_command_required');
@@ -234,7 +236,8 @@ async function main() {
             const runId = value.state.runId!;
             (value.ends ??= {})[runId] = 'completed';
             for (const item of value.items) if (item.kind === 'tool' && item.status === 'running' && item.runId === runId) item.status = 'completed';
-            value.items.push({ id: 'assistant:' + runId, kind: 'assistant', text: 'FIXTURE COMPLETED ' + runId, status: 'completed', runId });
+            const text = input.documents ? writeReaderDocuments(root, value.cwd) : 'FIXTURE COMPLETED ' + runId;
+            value.items.push({ id: 'assistant:' + runId, kind: 'assistant', text, status: 'completed', runId });
             value.state = { ...idle(), runId };
           }
           if (input.command === 'append') {

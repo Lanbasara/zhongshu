@@ -3,6 +3,7 @@ import { constants, type BigIntStats } from 'node:fs';
 import { lstat, mkdir, open, opendir, realpath, rename, unlink } from 'node:fs/promises';
 import { basename, extname, join } from 'node:path';
 import { workspaceDocumentPath } from '../shared/content.ts';
+import { previewKind, previewLimits, type PreviewKind } from '../shared/document-preview.ts';
 import { timelineLineSchema } from '../shared/automations.ts';
 import { ResourceError } from './resources.ts';
 
@@ -66,13 +67,12 @@ function format(path: string) {
   return kind;
 }
 
-async function readDocument(directory: string, name: string, kind: ReturnType<typeof format>, maximum?: number) {
+async function readBytes(directory: string, name: string, limit: number) {
   const file = join(directory, name);
   const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const before = await handle.stat({ bigint: true });
     if (!before.isFile() || before.nlink !== 1n) throw new ResourceError('file_reference_forbidden', 403);
-    const limit = maximum ?? (kind === 'html' ? htmlLimit : textLimit);
     if (before.size > limit) throw new ResourceError('file_too_large', 413);
     const buffer = Buffer.alloc(Number(before.size) + 1);
     let length = 0;
@@ -86,21 +86,40 @@ async function readDocument(directory: string, name: string, kind: ReturnType<ty
     if (length !== Number(before.size) || fileIdentity(before) !== fileIdentity(after) || fileIdentity(after) !== fileIdentity(current))
       throw new ResourceError('file_version_changed', 409);
     const bytes = buffer.subarray(0, length);
-    let text: string;
-    try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); }
-    catch { throw new ResourceError('file_encoding_unsupported', 415); }
-    if (text.includes('\0')) throw new ResourceError('file_encoding_unsupported', 415);
     const version = createHash('sha256').update(fileIdentity(after) + ':').update(bytes).digest('hex');
-    return { text, kind, version, identity: fileIdentity(after), mode: Number(before.mode & 0o777n), uid: Number(before.uid), gid: Number(before.gid) };
+    return { bytes, version, identity: fileIdentity(after), mode: Number(before.mode & 0o777n), uid: Number(before.uid), gid: Number(before.gid) };
   } finally { await handle.close(); }
+}
+
+async function readDocument(directory: string, name: string, kind: ReturnType<typeof format>, maximum?: number) {
+  const { bytes, ...metadata } = await readBytes(directory, name, maximum ?? (kind === 'html' ? htmlLimit : textLimit));
+  let text: string;
+  try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); }
+  catch { throw new ResourceError('file_encoding_unsupported', 415); }
+  if (text.includes('\0')) throw new ResourceError('file_encoding_unsupported', 415);
+  return { text, kind, ...metadata };
+}
+
+function checkPreview(kind: PreviewKind, bytes: Buffer) {
+  const compound = bytes.subarray(0, 8).equals(Buffer.from('d0cf11e0a1b11ae1', 'hex'));
+  if (kind === 'pdf' && bytes.subarray(0, 1024).includes('%PDF-')) return;
+  if (kind === 'xls' && compound) return;
+  if (kind === 'xlsx' && bytes.subarray(0, 4).equals(Buffer.from('504b0304', 'hex'))) return;
+  if (kind === 'csv' && (!bytes.includes(0) || ['fffe', 'feff'].includes(bytes.subarray(0, 2).toString('hex')))) return;
+  throw new ResourceError('file_preview_invalid', 415);
 }
 
 export function openWorkspaceDocument(root: string, path: string, identity?: string) {
   const parts = documentParts(path);
-  const kind = format(path);
+  const preview = previewKind(path);
   return withWorkspaceDirectory(root, parts.slice(0, -1), async directory => {
-    const { mode: _mode, uid: _uid, gid: _gid, identity: _identity, ...document } = await readDocument(directory, basename(path), kind);
-    return document;
+    if (preview) {
+      const { bytes, version } = await readBytes(directory, basename(path), previewLimits[preview]);
+      checkPreview(preview, bytes);
+      return { kind: preview, bytes, version, text: undefined };
+    }
+    const { text, kind, version } = await readDocument(directory, basename(path), format(path));
+    return { text, kind, version };
   }, identity);
 }
 
@@ -235,8 +254,9 @@ export async function appendWorkspaceTimeline(root: string, line: string, identi
 
 export function saveWorkspaceDocument(root: string, path: string, version: string, text: string, assertWritable: () => void, identity?: string) {
   const parts = documentParts(path);
+  if (previewKind(path)) throw new ResourceError('file_read_only', 403);
   const kind = format(path);
-  if (kind === 'html' || kind === 'source') throw new ResourceError('file_read_only', 403);
+  if (kind !== 'markdown' && kind !== 'text') throw new ResourceError('file_read_only', 403);
   if (Buffer.byteLength(text) > textLimit) throw new ResourceError('file_too_large', 413);
   if (text.includes('\0') || /\p{Surrogate}/u.test(text)) throw new ResourceError('file_encoding_unsupported', 415);
   return withWorkspaceDirectory(root, parts.slice(0, -1), async directory => {
@@ -277,7 +297,7 @@ export function listWorkspaceDocuments(root: string, path: string, identity?: st
       const relative = path ? path + '/' + entry.name : entry.name;
       if (!workspaceDocumentPath.safeParse(relative).success) continue;
       entries.push({ name: entry.name, path: relative, directory: entry.isDirectory(),
-        supported: entry.isDirectory() || formats.has(extname(entry.name).toLowerCase()) });
+        supported: entry.isDirectory() || !!previewKind(entry.name) || formats.has(extname(entry.name).toLowerCase()) });
     }
     return entries.sort((a, b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name));
   }, identity);
