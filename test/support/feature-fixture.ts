@@ -26,6 +26,7 @@ import { parseStorageBudget } from '../../src/server/storage.ts';
 import { Workbench } from '../../src/server/workbench.ts';
 import { createWorkbenchHttp } from '../../src/server/workbench-http.ts';
 import { WorkspaceRegistry } from '../../src/server/workspace-registry.ts';
+import { loadWorkspaceArchives } from '../../src/server/workspace-archives.ts';
 import { createPluginManagement } from '../../src/server/plugins.ts';
 import { createPush } from '../../src/server/push.ts';
 import { createHarnessAccounts } from '../../src/server/harness-accounts.ts';
@@ -467,7 +468,8 @@ async function main() {
   const directory = join(root, 'workspace-roots');
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   mkdirSync(join(directory, 'existing'), { recursive: true, mode: 0o700 });
-  const registry = new WorkspaceRegistry(db, workspaces, [{ id: 'fixture-root', label: 'Fixture directories', directory }]);
+  const registry = new WorkspaceRegistry(db, workspaces, [{ id: 'fixture-root', label: 'Fixture directories', directory }],
+    await loadWorkspaceArchives(join(root, 'data')));
   let transport: ReturnType<typeof createWorkbenchHttp> | undefined;
   const store = createWorkbenchStore(db, { onChange: event => transport?.changed(event), storageBudget: parseStorageBudget(input.storageBudget) });
   const adapters = new Map<HarnessId, HarnessAdapter>([['codex', adapter('codex')], ['dsh', adapter('dsh')]]);

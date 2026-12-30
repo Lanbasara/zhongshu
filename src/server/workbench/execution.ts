@@ -50,7 +50,10 @@ export class Execution implements Participant {
   async validateReferences(conversation: Conversation, input: OperationInput): Promise<void> {
     if (input.type !== 'message') return;
     for (const ref of input.payload.references ?? []) {
-      if (ref.type === 'file') await workspacePath(conversation.cwd, ref.path);
+      if (ref.type === 'file') {
+        const target = await this.bindings.filePath(conversation.workspaceId, conversation.cwd, ref.path);
+        await workspacePath(conversation.cwd, target);
+      }
       else {
         const item = await this.observation.locateItem(conversation.id, ref.itemId).catch(() => undefined);
         if (!item || !matchesQuote(item, ref.text)) throw new StoreError('quote_source_changed', 409);

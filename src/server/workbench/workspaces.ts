@@ -199,12 +199,14 @@ export class Workspaces {
     return { editable: idle, reason: idle ? null : 'workspace_not_idle' };
   }
   async listFiles(id: string, directory: string) {
-    const result = await listWorkspaceDocuments(this.bindings.workspace(id).directory, directory, this.bindings.registry?.get(id)?.identity);
+    const root = this.bindings.workspace(id).directory;
+    const result = await listWorkspaceDocuments(root, await this.bindings.filePath(id, root, directory), this.bindings.registry?.get(id)?.identity);
     this.bindings.assertWorkspaceAvailable(id);
     return result;
   }
   async openFile(id: string, path: string) {
-    const result = await openWorkspaceDocument(this.bindings.workspace(id).directory, path, this.bindings.registry?.get(id)?.identity);
+    const root = this.bindings.workspace(id).directory;
+    const result = await openWorkspaceDocument(root, await this.bindings.filePath(id, root, path), this.bindings.registry?.get(id)?.identity);
     this.bindings.assertWorkspaceAvailable(id);
     return result;
   }
@@ -217,12 +219,13 @@ export class Workspaces {
     this.gate.beginSaving(directory);
     return this.tasks.task(async () => {
       try {
+        const target = await this.bindings.filePath(id, directory, path);
         if (maintenance) {
           if (await maintenance('status') !== 'paused') {
             this.gate.setPhase(id, 'unknown');
             throw new StoreError('workspace_maintenance_unavailable', 409);
           }
-          return await saveWorkspaceDocument(directory, path, version, text, () => {
+          return await saveWorkspaceDocument(directory, target, version, text, () => {
             this.tasks.assertOpen(); this.bindings.assertWorkspaceAvailable(id);
           }, identity);
         }
@@ -237,7 +240,7 @@ export class Workspaces {
           }
         };
         assertWritable();
-        return await saveWorkspaceDocument(directory, path, version, text, assertWritable, identity);
+        return await saveWorkspaceDocument(directory, target, version, text, assertWritable, identity);
       } finally { this.gate.endSaving(directory); }
     });
   }

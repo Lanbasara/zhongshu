@@ -7,6 +7,7 @@ import type { z } from 'zod';
 import { contains, type Workspace, type WorkspaceRoot } from './harness-config.ts';
 import { StoreError } from './workbench-store.ts';
 import { directoryIdentity } from './workspace-documents.ts';
+import type { WorkspaceArchives } from './workspace-archives.ts';
 
 type Registration = {
   id: string; label: string; directory: string; identity: string; root_id: string | null; pinned: number; removed: number;
@@ -43,7 +44,10 @@ export class WorkspaceRegistry {
   private readonly db: DatabaseSync;
   private readonly roots: WorkspaceRoot[];
 
-  constructor(db: DatabaseSync, legacy: Workspace[], roots: WorkspaceRoot[]) {
+  readonly archives?: WorkspaceArchives;
+
+  constructor(db: DatabaseSync, legacy: Workspace[], roots: WorkspaceRoot[], archives?: WorkspaceArchives) {
+    this.archives = archives;
     this.db = db; this.roots = roots;
     this.legacy = new Map(legacy.map(workspace => [workspace.id, workspace]));
     const insert = db.prepare('INSERT OR IGNORE INTO workbench_workspaces(id,label,directory,identity) VALUES (?,?,?,?)');
