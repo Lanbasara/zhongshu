@@ -108,6 +108,11 @@ Codex 以原生 image input、DSH 以原生 image content 接图片，无需新�
 
 阅读器以登记的工作区和相对路径定位原文件。私有工作台 API 提供目录、文件正文、可编辑状态和带版本的保存。正文不进入 SQLite。只读 HTML 在禁止脚本和网络资源的 iframe 内显示，由工作台解析同工作区底稿链接并恢复阅读位置。
 
+[文档预览](../src/web/document-preview.tsx)复用同一私有文件接口和目录校验。按[格式上限](../src/shared/document-preview.ts)读取原始字节，响应为不可缓存的二进制附件。只有文本和 Markdown 可以写回。浏览器按需加载解析器，文件只留在当前阅读器内存。
+
+- [PDF](../src/web/pdf-preview.tsx) 使用 npm 的 pdfjs-dist 6.5.438，逐页绘制画布和可选文字层。构建只分发本地 worker、字符映射、标准字体及图像解码所需的资源，纳入制品校验。字体来源限同源，不启用 PDF 脚本、动态表单或 WebAssembly。
+- [表格](../src/web/sheet-data.ts)在可终止的专用 worker 内解析，只返回显示文本。使用 [SheetJS 官方包](https://docs.sheetjs.com/docs/getting-started/installation/nodejs/) 0.20.3，XLSX 先用 npm 的 fflate 0.8.4 限制解压范围。CSV 使用 npm 的 Papa Parse 5.7.2（类型包 @types/papaparse 5.5.3）。依赖的来源与完整性固定在锁文件中。更新时核对上游安全公告，复跑损坏、超限、只读及[浏览器用例](features/workspace-files.md)。
+
 应用启动时从私有数据目录读取可选的[归档登记](../README.md#preserving-paths-when-archiving-folders)。[路径解析](../src/server/workspace-archives.ts)按已验证工作区 ID 与精确的根目录标记插入登记前缀。阅读器、文件引用及图片仍逐段验证展开后的路径，不把标记中的文本作为文件地址。原生 Host 使用相对链接兼容旧地址。
 
 Harness Adapter 提供可归因的编辑目标。工作台在写入历史或实时条目时记录对话、原生轮和工作区相对路径，转发当前历史页所涉及的清单。清单与文件内容分开读取，打开时仍走原工作区阅读器。

@@ -446,7 +446,10 @@ export function createWorkbenchHttp(workbench: Workbench, input: Partial<z.input
       privateApp.get('/workspaces/:id/file', async (request, reply) => {
         const { id } = parse(workspaceParams, request.params);
         const { path } = parse(z.object({ path: documentPath }).strict(), request.query);
-        return json(reply, await workbench.openWorkspaceFile(id, path));
+        const file = await workbench.openWorkspaceFile(id, path);
+        // The reader parses these bytes locally. Never navigate to an active workspace document.
+        if (file.bytes) return reply.type('application/octet-stream').header('Content-Disposition', 'attachment').send(file.bytes);
+        return json(reply, file);
       });
       privateApp.get('/workspaces/:id/edit-status', async (request, reply) => {
         const { id } = parse(workspaceParams, request.params);
