@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { GitFork, ListTree, SlidersHorizontal } from 'lucide-react';
-import { conversationResponseSchema, conversationStateSchema, forkConversationSchema, forkPointsSchema, forksSchema,
+import { conversationResponseSchema, conversationStateSchema, forkConversationSchema, forkPointsSchema, forkResponseWaitMs, forksSchema,
   type Conversation, type ForkInput, type ForkPoints, type WorkbenchConfiguration, type WorkbenchItem } from '../shared/workbench.ts';
 import { request, RequestError } from './workbench-client.ts';
 import { Button, MenuItem } from './ui/controls.tsx';
@@ -85,7 +85,7 @@ export function useForks({conversation,visible,enabled,csrf,catalogs,choose,repo
     };
     try {
       const {conversation:child} = await request('/conversations/'+source+(input ? '/fork' : '/verify-fork'),conversationResponseSchema,
-        {csrf,body:input ?? {},timeoutMs:45000});
+        {csrf,body:input ?? {},timeoutMs:forkResponseWaitMs});
       if (input && pending(source)?.id !== input.id) return;
       clear();
       if (origin === view.current && input) choose(child.id);
@@ -93,8 +93,9 @@ export function useForks({conversation,visible,enabled,csrf,catalogs,choose,repo
       if (input && pending(source)?.id !== input.id) return;
       // The server may outlive the browser's wait. Read the exact reservation once,
       // never infer a child from its title or issue a second native fork.
-      if (input && origin === view.current && (reason instanceof DOMException && reason.name === 'TimeoutError' ||
-        reason instanceof RequestError && reason.code === 'fork_unconfirmed')) {
+      const uncertain = reason instanceof TypeError || (reason instanceof DOMException && reason.name === 'TimeoutError') ||
+        (reason instanceof RequestError && reason.code === 'fork_unconfirmed');
+      if (input && origin === view.current && uncertain) {
         const result = await request('/conversations/'+input.id+'/state', conversationStateSchema).catch(() => undefined);
         if (origin !== view.current || pending(source)?.id !== input.id) return;
         const child = result?.conversation;

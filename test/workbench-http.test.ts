@@ -301,6 +301,29 @@ test('a fork is a private, idempotent conversation with history but no new deliv
   assert.deepEqual(f.submissions, []);
 });
 
+test('a slow fork can return on the original HTTP request beyond the ordinary socket idle timeout', async t => {
+  const f = await fixture(t, {}, false, 'codex');
+  const source = f.seed(), id = randomUUID(), runId = 'cut';
+  // Compress the default idle budget without changing any fork-specific deadline.
+  f.app.server.setTimeout(100);
+  f.setState({ ...nativeState, runId, terminalRunId: runId, terminalStatus: 'completed' });
+  let calls = 0;
+  f.adapter.fork = async (parent, _turn, _title, bind) => {
+    calls++;
+    await new Promise(resolve => setTimeout(resolve, 300));
+    const child = { ...parent, id: 'late-child' };
+    bind(child);
+    return child;
+  };
+  const result = await f.request('/conversations/' + source + '/fork', { method: 'POST', body: { id, runId } });
+  assert.equal(result.status, 200);
+  assert.equal(result.body.conversation.id, id);
+  assert.equal(result.body.conversation.readiness, 'ready');
+  assert.equal(f.store.getConversation(id)?.binding?.id, 'late-child');
+  assert.equal(calls, 1);
+  assert.equal(f.app.server.timeout, 100);
+});
+
 test('fork checks the live catalog for inherited and custom settings and isolates the Plan choice at selection time', async t => {
   const f = await fixture(t, {}, false, 'codex');
   Object.assign(f.adapter, { planMode: 'per-turn' });

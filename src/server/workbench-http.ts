@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { ServerResponse } from 'node:http';
 import { z } from 'zod';
-import { compactResponseSchema, forkPointsSchema, forksSchema } from '../shared/workbench.ts';
+import { compactResponseSchema, forkPointsSchema, forkResponseWaitMs, forksSchema } from '../shared/workbench.ts';
 import { attentionSchema, conversationManagementSchema, conversationSearchSchema, createConversationSchema, enqueueOperationSchema, forkConversationSchema, historyCursorSchema, historyPageSchema, identifierSchema, queueCommandSchema, storageSchema, workbenchConfigurationSchema,
   subagentHistorySchema, subagentIdSchema, subagentListSchema, subagentStopResponseSchema, answerRequestSchema, requestAnswerResponseSchema, requestIdSchema, conversationResponseSchema,
   workspaceAddSchema, workspaceBrowseSchema, workspaceDirectoryListSchema, workspaceIdSchema, workspaceManagementSchema } from '../shared/workbench.ts';
@@ -33,6 +33,9 @@ const optionsSchema = z.object({
 const MAX_RESPONSE_BYTES = 12 * 1024 * 1024;
 const MAX_FRAME_BYTES = 64 * 1024;
 const MAX_BUFFER_BYTES = 128 * 1024;
+// Only after authentication and input validation. Let the browser switch to
+// reading its reservation before an idle socket closure can interrupt the POST.
+const forkSocketTimeoutMs = forkResponseWaitMs + 5_000;
 
 function parse<T>(schema: z.ZodType<T>, value: unknown): T {
   const parsed = schema.safeParse(value);
@@ -392,12 +395,14 @@ export function createWorkbenchHttp(workbench: Workbench, input: Partial<z.input
       privateApp.post('/conversations/:id/verify-fork', {bodyLimit: 4096},async (request, reply) => {
         parse(noQuery,request.query); parse(noQuery,request.body);
         const {id} = parse(uuidParams,request.params);
+        reply.raw.setTimeout(forkSocketTimeoutMs);
         return json(reply,conversationResponseSchema.parse({conversation:view(await workbench.verifyFork(id))}));
       });
       privateApp.post('/conversations/:id/fork', { bodyLimit: 4096 }, async (request, reply) => {
         parse(noQuery, request.query);
         const { id } = parse(uuidParams, request.params);
         const input = parse(forkConversationSchema, request.body);
+        reply.raw.setTimeout(forkSocketTimeoutMs);
         const conversation = await workbench.fork(id, input.runId, input.id, input);
         return json(reply, conversationResponseSchema.parse({ conversation: view(conversation) }));
       });
