@@ -55,6 +55,18 @@ The administrator password comes from `ZHONGSHU_ADMIN_PASSWORD` (at least 8 char
 
 Conversation history is read from the native Harness on demand; the application database keeps only its own records (bindings, operations, uploads, image copies). `ZHONGSHU_STORAGE_BUDGET` bounds that database (bytes or units such as `16GiB`; default `16GiB`). From 80% the interface warns; at the limit, image uploads and new conversations are refused until regenerable image copies are cleared or Codex conversations are deleted, while reading and sending text continue. When nothing is left to clean, raise the budget in the instance configuration.
 
+### Preserving paths when archiving folders
+
+An operator can keep old references to selected top-level folders in the same registered workspace. Put an optional `workspace-archives.json` under `ZHONGSHU_DATA_DIR`, outside all workspaces. The app reads it at startup. Use a private regular file owned by the app account (0600, one link, up to 64 KiB). Invalid configuration prevents startup.
+
+```json
+[{"workspaceId":"demo","archive":"archive","directories":["old"]}]
+```
+
+Use one entry per workspace ID and distinct, visible single folder names. Back up and pause writers, move `old` to an unused `archive/old` and leave a relative symlink named `old` with exactly the text `archive/old` for native tools. Ordinary folders keep working before migration and after reversal. To reverse the move, remove just that verified link and move the folder back while writers are stopped.
+
+The workbench lists only the real folders. It checks the marker and applies the configured prefix to old requests before normal path, access and save checks. Both paths address the current file. History stays unchanged. Check relative links that leave the moved tree and the 1024-character limit including the new prefix. Archiving does not restrict Agent access.
+
 ## sichen
 
 `sichen` is the time module's command line ([ADR 0022](docs/adr/0022-sichen-time-module.md), [feature map](docs/features/sichen.md)). `npm run build` writes it to `dist/sichen/`: dependency-free modules, `bin/sichen` and `version.json`. It needs Node 24 and nothing else.

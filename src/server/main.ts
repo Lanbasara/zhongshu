@@ -12,6 +12,7 @@ import { createWorkbenchStore, type WorkbenchChange } from './workbench-store.ts
 import { Workbench } from './workbench.ts';
 import { createWorkbenchHttp } from './workbench-http.ts';
 import { WorkspaceRegistry } from './workspace-registry.ts';
+import { loadWorkspaceArchives } from './workspace-archives.ts';
 import { createPluginManagement } from './plugins.ts';
 import { createPush } from './push.ts';
 import { createPushTriggers } from './push-triggers.ts';
@@ -47,7 +48,7 @@ async function main() {
     const harnesses = await loadHarnesses(process.env.ZHONGSHU_HARNESS_CONFIG, config.dataDirectory);
     plugins = createPluginManagement(db, harnesses.plugins);
     const store = createWorkbenchStore(db, { onChange: (change: WorkbenchChange) => { transport?.changed(change); triggers?.changed(change); }, storageBudget: config.storageBudget });
-    const registry = new WorkspaceRegistry(db, harnesses.workspaces, harnesses.workspaceRoots);
+    const registry = new WorkspaceRegistry(db, harnesses.workspaces, harnesses.workspaceRoots, await loadWorkspaceArchives(config.dataDirectory));
     workbench = new Workbench(store, harnesses.workspaces, harnesses.adapters, registry);
     transport = createWorkbenchHttp(workbench);
     accounts = createHarnessAccounts([...harnesses.adapters.values()], { notify: event => { void push.notify(event); }, log: event => app?.log.info(event) });

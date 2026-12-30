@@ -55,7 +55,8 @@ export class Transcript {
     if (reference.type !== 'file') throw new StoreError('invalid_request', 400);
     const adapter = this.bindings.adapter(conversation);
     if (!conversation.binding || !adapter.readImage) throw new StoreError('image_unavailable', 404);
-    const path = await workspacePath(conversation.cwd, reference.path);
+    const target = await this.bindings.filePath(conversation.workspaceId, conversation.cwd, reference.path);
+    const path = await workspacePath(conversation.cwd, target);
     // Read in the native Host, never turn Markdown into a host-user filesystem proxy.
     const data = decodeImage(await adapter.readImage(conversation.binding, path));
     this.bindings.assertWorkspaceAvailable(conversation.workspaceId);
@@ -65,7 +66,8 @@ export class Transcript {
   }
   async files(id: string, directory = '') {
     const conversation = this.bindings.conversation(id); this.bindings.adapter(conversation);
-    const result = await workspaceFiles(conversation.cwd, directory);
+    const target = await this.bindings.filePath(conversation.workspaceId, conversation.cwd, directory);
+    const result = await workspaceFiles(conversation.cwd, target);
     this.bindings.assertWorkspaceAvailable(conversation.workspaceId);
     return result;
   }

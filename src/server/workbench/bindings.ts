@@ -4,6 +4,7 @@ import type { HarnessAdapter, HarnessId } from '../../harness/types.ts';
 import type { Workspace } from '../harness-config.ts';
 import { StoreError, type Conversation, type WorkbenchStore } from '../workbench-store.ts';
 import type { WorkspaceRegistry } from '../workspace-registry.ts';
+import { archivedPath } from '../workspace-archives.ts';
 import type { Tasks } from './tasks.ts';
 
 /** Either directory contains the other. */
@@ -28,6 +29,9 @@ export class Bindings {
   }
 
   get workspaces(): Workspace[] { return this.registry?.active() ?? this.initialWorkspaces; }
+  filePath(id: string, root: string, path: string): Promise<string> {
+    return archivedPath(this.registry?.archives, id, root, path);
+  }
   conversation(id: string): Conversation {
     const conversation = this.store.getConversation(id);
     if (!conversation) throw new StoreError(this.store.deletions.get(id)?.status === 'completed' ? 'conversation_deleted' : 'conversation_not_found', 404);

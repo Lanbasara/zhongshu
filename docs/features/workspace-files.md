@@ -5,6 +5,7 @@
 - 可编辑格式为 UTF-8 的 Markdown、TXT、JSON、YAML、TOML、INI，上限 256 KiB。Markdown 可预览当前稿件；超过 64 KiB 时默认打开原文，按需分页渲染预览。HTML 和 HTM 只读，上限 1 MiB。报告保留支持的结构、样式、静态 SVG 与嵌入位图。脚本和网络资源不加载。
 - TypeScript、JavaScript、CSS、Python、Shell、Go、Rust、Java、C、C++ 和 SQL 的常用源码扩展名以 UTF-8 原文只读打开，上限 256 KiB。
 - 目录仅接受已登记工作区内的相对路径。列表隐藏隐藏项与符号链接，文件内容拒绝符号链接、硬链接和特殊文件。目录一次最多显示 200 项。
+- [运维登记的归档目录](../../README.md#preserving-paths-when-archiving-folders)可由旧路径打开。登记仅在同一工作区的根目录标记精确匹配时生效。对话、选取文件、图片和条件保存使用同一份当前文件。归档不限制 Agent 的访问权限。
 - 写入要求操作者满足 [managedWrites 配置前提](../../README.md#harness-connections)。相交目录内全部已关联对话都须经过原生空闲核对。等待、排队、失联、结果未知或仍保留中断状态时暂停保存。保存时检查版本，同一旧版本的后续提交会被拒绝。
 - DSH 工作区点「编辑」进入维护模式。中书先确认空闲并禁止新执行，控制器确认专用 Host 退出后才开放编辑。维护门禁单独查询原生状态及任务终态，聊天正文同步由对话路径处理。保存成功、退出编辑或返回对话时恢复原 Host。浏览器直接关闭时维护状态保留，重新打开阅读器可点「恢复 Agent」。
 - 草稿留在当前页面内存。保存被拒绝时保留稿件。「重新打开」会在确认放弃草稿后读取远程版本。
@@ -30,6 +31,30 @@
 
 原生轮次状态与独立进程是否仍在写入分别核对。容器隔离工作区外的文件，仍需另外约束工作区内的后台写入。保存成功以实际文件字节为准。
 
+### W01 归档前的链接
+
+用共同入口的独立 fixture 初始化并登录，停止本次服务。以下准备只在该 fixture 的 root 操作，按原端口和 root 重启后从页面验证。这里用报告固定一条移动前已有的链接，无需模型生成。
+
+```sh
+(
+  set -eu
+  umask 077
+  cd "$zh_verify_root"
+  printf '%s\n' '[{"workspaceId":"a","archive":"archive","directories":["old"]}]' > data/workspace-archives.json
+  cd workspace-a
+  mkdir old archive
+  printf '%s\n' 'archive-before' > old/note.md
+  printf '%s\n' '<a href="old/note.md">先前链接</a> <a href="other/note.md">未登记链接</a>' > links.html
+  mv old archive/old
+  ln -s archive/old old
+  ln -s archive/old other
+)
+```
+
+1. 从「工作区文件」选择 Fixture A，根列表有 archive 和 links.html，没有 old 或 other。打开报告，点「先前链接」，核对正文为 archive-before。
+2. 通过该旧入口编辑并保存为 archive-after，独立读取磁盘上两个路径，确认字节相同且都是新内容。刷新后在列表逐层打开 archive/old/note.md，核对正文。
+3. 重新打开报告，点「未登记链接」，应拒绝打开，不展示目标正文。记录两次链接的实际读取请求路径与状态、磁盘结果和浏览器观察。按共同入口清理。
+
 ## Implementation and regression
 
-定向回归入口为 `node --test test/resources.test.ts test/workbench.test.ts`。它验证认证、CSRF、路径、只读类型、旧版本和发送竞争的服务端行为，原生状态使用替身。真实浏览器及两个原生 Host 各自留证。
+定向回归入口为 `node --test test/resources.test.ts test/workbench.test.ts test/workspace-archives.test.ts`。它验证认证、CSRF、路径、只读类型、旧版本和发送竞争的服务端行为，原生状态使用替身。真实浏览器及两个原生 Host 各自留证。

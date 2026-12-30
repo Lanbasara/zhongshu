@@ -93,7 +93,8 @@ export class Creation {
   async draftFiles(workspaceId: string, harnessId: HarnessId, directory = '') {
     const workspace = this.bindings.workspace(workspaceId);
     if (!this.bindings.adapters.has(harnessId)) throw new StoreError('harness_unavailable', 409);
-    const result = await workspaceFiles(workspace.directory, directory);
+    const target = await this.bindings.filePath(workspaceId, workspace.directory, directory);
+    const result = await workspaceFiles(workspace.directory, target);
     this.bindings.assertWorkspaceAvailable(workspaceId);
     return result;
   }
