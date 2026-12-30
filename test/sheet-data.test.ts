@@ -48,12 +48,23 @@ test('CSV keeps quoted values, escaped quotes, line breaks and literal markup an
   assert.deepEqual(parseSheets('csv', Buffer.alloc(0)), { sheets: [{ name: 'CSV', columns: 0, rows: [] }] });
 });
 
+test('a full 24 MiB CSV preserves rows beyond the old row, cell and text limits', () => {
+  const row = '001,' + 'a'.repeat(120) + ',42\n';
+  const bytes = Buffer.from(row.repeat(196_608));
+  assert.equal(bytes.length, 24 * 1024 * 1024);
+  const result = parseSheets('csv', bytes);
+  assert.ok('sheets' in result);
+  const sheet = result.sheets[0]!;
+  assert.equal(sheet.rows.length, 196_608);
+  assert.deepEqual(sheet.rows.at(-1), ['001', 'a'.repeat(120), '42']);
+});
+
 test('damaged, undecodable or excessively large tables fail without returning partial cells', () => {
   assert.deepEqual(parseSheets('xlsx', readerDocuments().get('坏表.xlsx')!), { error: 'invalid' });
   assert.deepEqual(parseSheets('csv', Buffer.from('a,"unclosed')), { error: 'invalid' });
   assert.deepEqual(parseSheets('csv', Buffer.from([0x81])), { error: 'encoding' });
   assert.deepEqual(parseSheets('csv', Buffer.from('a,'.repeat(256) + 'b')), { error: 'limit' });
   assert.deepEqual(parseSheets('csv', Buffer.from('a'.repeat(65537))), { error: 'limit' });
-  const large = zipSync({ 'xl/workbook.xml': new Uint8Array(33 * 1024 * 1024) }, { level: 1 });
+  const large = zipSync({ 'xl/workbook.xml': new Uint8Array(96 * 1024 * 1024 + 1) }, { level: 1 });
   assert.deepEqual(parseSheets('xlsx', large), { error: 'limit' });
 });

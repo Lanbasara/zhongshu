@@ -1,9 +1,11 @@
+const tableBytes = 24 * 1024 * 1024;
+
 /** Both sides cap the raw response. Larger previews do not raise the JSON limit. */
 export const previewLimits = {
-  pdf: 32 * 1024 * 1024,
-  xlsx: 8 * 1024 * 1024,
-  xls: 8 * 1024 * 1024,
-  csv: 8 * 1024 * 1024,
+  pdf: 96 * 1024 * 1024,
+  xlsx: tableBytes,
+  xls: tableBytes,
+  csv: tableBytes,
 };
 export type PreviewKind = keyof typeof previewLimits;
 const kinds = Object.keys(previewLimits) as PreviewKind[];

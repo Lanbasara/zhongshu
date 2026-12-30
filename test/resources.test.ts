@@ -193,6 +193,7 @@ test('workspace documents enforce auth, CSRF, registered roots, format and path 
   assert.equal((await read('hard.xlsx')).statusCode, 403);
   assert.equal((await read('../清单.pdf')).statusCode, 403);
   for (const [format, limit] of Object.entries(previewLimits)) {
+    assert.equal(limit, (format === 'pdf' ? 96 : 24) * 1024 * 1024);
     const name = 'invalid.' + format;
     await writeFile(join(work, name), Buffer.from([0, 1, 2]));
     assert.equal((await read(name)).json().error, 'file_preview_invalid');

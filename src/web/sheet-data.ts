@@ -1,7 +1,7 @@
 import { unzipSync, zipSync } from 'fflate';
 import Papa from 'papaparse';
 import { read, utils, type CellObject } from 'xlsx';
-import type { PreviewKind } from '../shared/document-preview.ts';
+import { previewLimits, type PreviewKind } from '../shared/document-preview.ts';
 
 export type SheetFormat = Exclude<PreviewKind, 'pdf'>;
 export type Sheet = { name: string; rows: string[][]; columns: number };
@@ -9,6 +9,10 @@ export type SheetResult = { sheets: Sheet[] } | { error: 'limit' | 'invalid' | '
 
 class LimitError extends Error {}
 class EncodingError extends Error {}
+
+// Allow a full ASCII CSV and up to four times the XLSX byte limit in workbook XML.
+const maxTextUnits = previewLimits.csv;
+const maxXmlBytes = 4 * previewLimits.xlsx;
 
 // Extract only workbook XML. Bound both stored and inflated entries before allocating,
 // then give SheetJS a stored ZIP so it never inflates the untrusted archive itself.
@@ -18,7 +22,7 @@ function workbookXml(bytes: Uint8Array) {
     if (++entries > 2048) throw new LimitError();
     if (!/^(?:\[Content_Types\]\.xml|_rels\/\.rels|xl\/[\w./-]+\.(?:xml|rels))$/i.test(name) || name.includes('..')) return false;
     expanded += Math.max(size, originalSize);
-    if (!Number.isSafeInteger(expanded) || expanded > 32 * 1024 * 1024) throw new LimitError();
+    if (!Number.isSafeInteger(expanded) || expanded > maxXmlBytes) throw new LimitError();
     return true;
   } });
   if (!parts['[Content_Types].xml'] || !parts['xl/workbook.xml']) throw new Error();
@@ -42,8 +46,8 @@ export function parseSheets(format: SheetFormat, bytes: Uint8Array): SheetResult
   function put(sheet: Sheet, row: number, column: number, value: string) {
     cells++;
     characters += value.length;
-    if (row >= 100_000 || column >= 256 || cells > 300_000 ||
-        value.length > 65_536 || characters > 8 * 1024 * 1024) throw new LimitError();
+    if (row >= 300_000 || column >= 256 || cells > 900_000 ||
+        value.length > 65_536 || characters > maxTextUnits) throw new LimitError();
     (sheet.rows[row] ??= [])[column] = value;
     sheet.columns = Math.max(sheet.columns, column + 1);
   }
