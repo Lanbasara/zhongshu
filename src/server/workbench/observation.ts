@@ -8,7 +8,7 @@ import type { Bindings } from './bindings.ts';
 import type { Gate } from './gate.ts';
 import type { History } from './history.ts';
 import { TERMINAL, type Ledger } from './ledger.ts';
-import { LiveStream, type SentBodies } from './live.ts';
+import { answerOrder, type AnswerOrder, LiveStream, type SentBodies } from './live.ts';
 import { historyErrorCode, liveMark, pageMark, readPage, viewItem, wrapCursor } from './pages.ts';
 import type { Participant, Ports } from './participant.ts';
 import type { Tasks } from './tasks.ts';
@@ -26,7 +26,10 @@ const RUNTIME_LIMIT = 64;
 
 /** The latest native page and in-flight items live only in memory (ADR 0014). */
 export type Tail = { items: NativeItem[]; olderCursor: string | null; at: number; error?: string };
-export type TailRead = { items: NativeItem[]; olderCursor: string | null; startedAt: number; usage?: ConversationUsage };
+export type TailRead = {
+  items: NativeItem[]; olderCursor: string | null; startedAt: number; usage?: ConversationUsage;
+  retry?: { finalAnswerId?: string; beforeRead: ReadonlySet<NativeItem> };
+};
 type Runtime = {
   stop?: () => void; watching?: Promise<void>; syncing?: Promise<void>; reading?: Promise<void>;
   timer?: NodeJS.Timeout; retry?: NodeJS.Timeout; flush?: NodeJS.Timeout; release?: NodeJS.Timeout;
@@ -36,6 +39,7 @@ type Runtime = {
   flushed: Map<string, string>;
   /** When each live item last changed; settled copies older than a latest-page read retire. */
   liveAt: Map<string, number>;
+  answerOrder?: AnswerOrder;
   tail?: Tail;
   /** Bodies last sent per live item, so the next frame carries only what was appended (ADR 0019). */
   sent: SentBodies;
@@ -213,9 +217,30 @@ export class Observation {
     const conversation = this.bindings.conversation(id); const adapter = this.bindings.historyAdapter(conversation);
     if (!adapter) throw new StoreError('conversation_not_ready', 409);
     const startedAt = Date.now();
+    // Codex replaces the item object on each delta. Identity also fences updates in the same millisecond.
+    const live = this.runtimes.get(id)?.live;
+    const beforeRead = conversation.harnessId === 'codex' ? new Set(live?.values()) : undefined;
     const page = await readPage(conversation, adapter, undefined);
     this.tasks.assertOpen();
-    return { items: await this.history.present(conversation, page.items), olderCursor: page.olderCursor, startedAt, ...(page.usage ? { usage: page.usage } : {}) };
+    return { items: await this.history.present(conversation, page.items), olderCursor: page.olderCursor, startedAt,
+      ...(page.usage ? { usage: page.usage } : {}),
+      ...(beforeRead ? { retry: { finalAnswerId: page.finalAnswerId, beforeRead } } : {}) };
+  }
+  private retireRetries(runtime: Runtime, read: TailRead, present: ReadonlyMap<string, NativeItem>): string | undefined {
+    if (!read.retry) return;
+    const answer = read.items.at(-1);
+    runtime.answerOrder = answerOrder(runtime.answerOrder, answer, runtime.live);
+    if (!runtime.answerOrder || !answer || read.retry.finalAnswerId !== answer.id ||
+      answer.status !== 'completed' || viewItem(answer).kind !== 'assistant') return;
+    let retired: string | undefined;
+    for (const key of runtime.answerOrder.earlier) {
+      const live = runtime.live.get(key);
+      if (!live || live.runId !== answer.runId || live.kind !== 'assistant' || live.status !== 'running' ||
+        !live.text || live.plan || live.images || present.has(key) || !read.retry.beforeRead.has(live)) continue;
+      this.retireLive(runtime, key);
+      retired = key;
+    }
+    return retired;
   }
   private applyTail(id: string, runtime: Runtime, read: TailRead): void {
     if (this.tasks.closed || this.runtimes.get(id) !== runtime || this.gate.isDeleting(id)) return;
@@ -227,6 +252,7 @@ export class Observation {
       if (overlap > 0 && overlap + items.length <= TAIL_LIMIT) { items = [...previous.items.slice(0, overlap), ...items]; olderCursor = previous.olderCursor; }
     }
     const present = new Map(items.map(item => [item.id, item]));
+    const retired = this.retireRetries(runtime, read, present);
     for (const [key, live] of runtime.live) {
       const item = present.get(key);
       if (!item) {
@@ -242,12 +268,16 @@ export class Observation {
     runtime.tail = { items, olderCursor, at: Date.now() };
     // Compared with the durable mark, not this runtime's previous page: a fresh runtime re-reading unchanged history announces nothing.
     const changed = this.store.markNative(id, pageMark(items, olderCursor));
+    if (retired && !changed) this.live.omit(id, retired);
     // A run can finish before observation starts (a fast automation run in a new session); what it did is then only in
     // history, so a changed latest page is shown to the observers too (ADR 0021).
     if (changed) for (const listener of this.observedListeners) { try { listener(id, items); } catch { /* a matcher cannot break observation */ } }
     for (const participant of this.participants) participant.noticed?.(id);
   }
-  private retireLive(runtime: Runtime, key: string): void { runtime.live.delete(key); runtime.flushed.delete(key); runtime.liveAt.delete(key); runtime.sent.delete(key); }
+  private retireLive(runtime: Runtime, key: string): void {
+    runtime.live.delete(key); runtime.flushed.delete(key); runtime.liveAt.delete(key); runtime.sent.delete(key);
+    runtime.answerOrder?.earlier.delete(key);
+  }
   private failTail(id: string, runtime: Runtime, error: unknown): void {
     if (this.tasks.closed || this.runtimes.get(id) !== runtime || this.gate.isDeleting(id)) return;
     // Reading failures keep already loaded content and never fence execution by themselves.

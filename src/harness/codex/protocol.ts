@@ -23,6 +23,8 @@ const mcpResult = z.object({ content: z.array(z.unknown()).max(200) });
 const mcpText = z.object({ type: z.literal('text'), text: z.string().max(128000) });
 export const nativeItem = z.object({
   id: nativeId, type: z.string().max(100), text: nativeText.optional(), clientId: nativeId.nullable().optional(),
+  // Absent, unrecognized and non-final phases never authorize retiring another message.
+  phase: z.literal('final_answer').optional().catch(undefined),
   status: z.string().max(64).optional(), command: nativeText.optional(), aggregatedOutput: nativeText.nullable().optional(),
   content: z.unknown().optional(), summary: z.array(nativeText).max(200).optional(), name: z.string().max(200).optional(),
   tool: z.string().max(200).optional(), success: z.boolean().nullable().optional(),

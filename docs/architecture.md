@@ -212,6 +212,8 @@ Store 的最近接收消息提交时序支持侧栏分页，游标独立保存�
 
 依据 [ADR 0014](adr/0014-native-history-source.md)：历史正文以原生 Harness 为唯一来源，中书不保存正文副本，也不补齐缺口。
 
+Codex 最新页末尾有明确完成的最终答复时，适配器在内部标出它的编号。只有观察层在合并历史前能同时看到实时条目的顺序和本次读取期间的更新。它为页尾回复暂存同轮较早的未完成文本编号，即使历史先接管了生成中的回复，也能在确认最终答复后清退未进入历史且读取期间没有更新的片段。若页标记未变，清退只发一帧 `omitted` 提醒页面重读快照，不写变更表。验证见 [U02 重试输出](features/conversation-usability.md#u02--codex-在同一轮重试输出)。
+
 | 层 | 当前职责 |
 | --- | --- |
 | 接入 | `history(binding, cursor, limit)` 返回原生页与不透明游标。[Codex](../src/harness/codex/index.ts) 直接调用 `thread/items/list`（分页线程有索引，读取不 `resume`），按条目大小增减每次条数；旧格式线程报 `codex_history_unsupported`。[DSH](../src/harness/dsh/index.ts) 最新页来自快照，旧页只用不激活 Agent 的 `session/page`，游标携带边界轮次，用页内 `turn/start` 推算条目所属轮次 |

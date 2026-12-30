@@ -960,6 +960,135 @@ test('unknown native creation cannot be reported as fully deleted without its na
   assert.ok(f.store.getConversation(id));
 });
 
+test('a Codex retry leaves only its final answer after history takes over, even without the last live event', async t => {
+  const f = fixture(t);
+  const runId = 'retry';
+  const progress = { ...nativeItem('progress'), runId };
+  const answer = { ...nativeItem('answer'), runId, text: 'done' };
+  f.peer.current = { ...terminal(runId), status: 'running' };
+  await f.service.reading(f.id, 'page');
+  const history = () => f.service.snapshot(f.id).history;
+  for (const id of ['first', 'second']) {
+    f.peer.emit({ type: 'item', item: { ...nativeItem(id), runId, text: 'a longer abandoned fragment', status: 'running' } });
+  }
+  f.peer.emit({ type: 'item', item: { ...answer, status: 'running' } });
+  f.peer.records = [progress];
+  await f.service.reconcile(f.id);
+  assert.deepEqual(history().liveItems.map(item => item.id), ['first', 'second', 'answer']);
+  f.peer.current = finished(runId, 'completed');
+  f.peer.historyRead = async () => ({ items: [progress, answer], olderCursor: null, finalAnswerId: answer.id });
+  f.peer.emit({ type: 'invalidate' });
+  await until(() => history().items.at(-1)?.id === answer.id);
+  assert.deepEqual(history().items, [progress, answer]);
+  assert.deepEqual(history().liveItems, []);
+  assert.equal(f.service.liveItem(f.id, 'first'), null);
+  await f.service.reconcile(f.id);
+  assert.deepEqual(history().liveItems, []);
+  f.service.releaseReading(f.id, 'page');
+  await until(() => f.peer.unwatchCount === 1);
+});
+
+test('Codex retry cleanup preserves other turns, plans, tools, saved messages and later live text', async t => {
+  const f = fixture(t);
+  const runId = 'current';
+  await f.service.reading(f.id, 'page');
+  const answer = { ...nativeItem('final'), runId };
+  const saved = { ...nativeItem('saved'), runId };
+  const fragment = { ...nativeItem('fragment'), runId, status: 'running' as const };
+  for (const item of [
+    { ...fragment, id: 'prior', runId: 'prior' }, { ...fragment, id: 'plan', plan: true as const },
+    { ...fragment, id: 'tool', kind: 'tool' as const }, { ...fragment, id: 'image', text: '' },
+    { ...saved, status: 'running' as const }, fragment, answer, { ...fragment, id: 'later' },
+    { ...fragment, id: 'next', runId: 'next' },
+  ]) f.peer.emit({ type: 'item', item });
+  f.peer.historyRead = async () => ({ items: [saved, answer], olderCursor: null, finalAnswerId: answer.id });
+  await f.service.reconcile(f.id);
+  const { items, liveItems } = f.service.snapshot(f.id).history;
+  assert.deepEqual(items, [saved, answer]);
+  assert.deepEqual(liveItems.map(item => item.id), ['prior', 'plan', 'tool', 'image', 'later', 'next']);
+});
+
+const finalPage = (answer: NativeItem): HistoryPage => ({ items: [answer], olderCursor: null, finalAnswerId: answer.id });
+
+test('Codex retry remembers order when running history absorbs the answer before its completion event is lost', async t => {
+  const f = fixture(t);
+  const answer = { ...nativeItem('answer'), runId: 'run' };
+  const fragment = { ...nativeItem('old'), runId: 'run', status: 'running' as const };
+  const later = { ...fragment, id: 'later' };
+  await f.service.reading(f.id, 'page');
+  const running = { ...answer, status: 'running' as const };
+  for (const item of [fragment, running]) f.peer.emit({ type: 'item', item });
+  f.peer.records = [running];
+  await f.service.reconcile(f.id);
+  assert.deepEqual(f.service.snapshot(f.id).history.liveItems, [fragment]);
+  f.peer.emit({ type: 'item', item: later });
+  f.peer.historyRead = async () => finalPage(answer);
+  await f.service.reconcile(f.id);
+  assert.deepEqual(f.service.snapshot(f.id).history.liveItems, [later]);
+  f.peer.emit({ type: 'item', item: answer });
+  await f.service.reconcile(f.id);
+  assert.deepEqual(f.service.snapshot(f.id).history.liveItems, [later], 'late completion does not reorder the answer');
+});
+
+test('Codex retry cleanup waits for a stable read after a concurrent delta', async t => {
+  const f = fixture(t);
+  const answer = { ...nativeItem('final'), runId: 'run' };
+  const fragment = { ...nativeItem('fragment'), runId: 'run', status: 'running' as const };
+  await f.service.reading(f.id, 'page');
+  f.peer.emit({ type: 'item', item: fragment });
+  f.peer.emit({ type: 'item', item: answer });
+  let reads = 0;
+  let concurrentText: string | undefined;
+  f.peer.historyRead = async () => {
+    if (++reads === 1) {
+      f.peer.emit({ type: 'item', item: { ...fragment, text: 'new delta' } });
+    } else if (reads === 2) concurrentText = f.service.liveItem(f.id, fragment.id)?.text;
+    return finalPage(answer);
+  };
+  await f.service.reconcile(f.id);
+  assert.equal(concurrentText, 'new delta');
+  assert.deepEqual(f.service.snapshot(f.id).history.liveItems, []);
+});
+
+test('Codex retry cleanup signals one live gap without a durable change for an unchanged page', async t => {
+  const f = fixture(t);
+  const answer = { ...nativeItem('answer'), runId: 'run' };
+  const fragment = { ...nativeItem('first'), runId: 'run', status: 'running' as const };
+  f.peer.records = [answer];
+  await f.service.reading(f.id, 'page');
+  f.peer.emit({ type: 'item', item: fragment });
+  await f.service.reconcile(f.id);
+  assert.deepEqual(f.service.snapshot(f.id).history.liveItems, [fragment], 'a completed message alone is insufficient');
+  f.peer.historyRead = async () => finalPage(answer);
+  await f.service.reconcile(f.id);
+  assert.deepEqual(f.service.snapshot(f.id).history.liveItems, [fragment], 'relative order must also be known');
+  const before = f.store.version();
+  const frames: LiveEvent[] = [];
+  f.service.onLive(batch => frames.push(...batch));
+  f.peer.emit({ type: 'item', item: answer });
+  await f.service.reconcile(f.id);
+  assert.deepEqual(f.service.snapshot(f.id).history.liveItems, []);
+  await f.service.reconcile(f.id);
+  assert.equal(f.store.version(), before);
+  assert.deepEqual(frames, [{ type: 'live', conversationId: f.id, sequence: f.service.snapshot(f.id).live?.sequence,
+    itemId: fragment.id, omitted: true }]);
+});
+
+test('Codex retry records order even when both items first arrive during a history read', async t => {
+  const f = fixture(t);
+  const answer = { ...nativeItem('answer'), runId: 'run' };
+  const fragment = { ...nativeItem('fragment'), runId: 'run', status: 'running' as const };
+  await f.service.reading(f.id, 'page');
+  let reads = 0;
+  f.peer.historyRead = async () => {
+    if (++reads === 1) for (const item of [fragment, answer]) f.peer.emit({ type: 'item', item });
+    return finalPage(answer);
+  };
+  await f.service.reconcile(f.id);
+  assert.ok(reads >= 2);
+  assert.deepEqual(f.service.snapshot(f.id).history.liveItems, []);
+});
+
 test('a terminal canonical item closes an interrupted live delta even when the final event was missed', async t => {
   const f = fixture(t);
   f.peer.current = { ...terminal('run'), status: 'running' };
