@@ -92,7 +92,7 @@ export class Lifecycle {
     this.gate.fenceDeletion(id);
     try {
       const conversation = this.bindings.conversation(id);
-      if (!conversation.binding && (conversation.nativePreparationId || conversation.error === 'native_creation_result_unknown' ||
+      if (!conversation.binding && (conversation.fork || conversation.nativePreparationId || conversation.error === 'native_creation_result_unknown' ||
         conversation.error === 'conversation_preparation_incomplete'))
         throw new StoreError('conversation_preparation_incomplete', 409);
       const runtime = this.observation.slot(id);

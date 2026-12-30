@@ -100,6 +100,16 @@ test('blocked conversation errors say what cannot continue, with their own words
   assert.equal(attentionOf(conversation({}, { error: 'workspace_restore_pending', readiness: 'blocked' }))!.action, 'reconcile');
   assert.equal(attentionOf(conversation({}, { error: 'conversation_configuration_changed', readiness: 'blocked' }))!.action, undefined);
 });
+test('a fork awaiting its identity distinguishes slow setup from a missing receipt', () => {
+  const child: Conversation = { ...conversation({ status: 'unknown', configurationVerified: false }, { readiness: 'preparing' }),
+    harnessId: 'codex', fork: { sourceId: crypto.randomUUID(), runId: 'cut' } };
+  assert.equal(attentionOf(child, [], false, true), null);
+  const lost = assertWordsOnly(attentionOf({ ...child, readiness: 'blocked', error: 'native_creation_result_unknown' }));
+  assert.match(lost.title, /分叉/);
+  assert.match(lost.detail!, /归档/);
+  assert.match(lost.detail!, /来源/);
+  assert.equal(lost.action, undefined);
+});
 test('an unrecognised conversation error is neutral, not a success and not a bare code', () => {
   const attention = assertWordsOnly(attentionOf(conversation({}, { error: 'some_future_block', readiness: 'blocked' })));
   assert.equal(attention.tone, 'blocked');

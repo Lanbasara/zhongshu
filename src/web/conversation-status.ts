@@ -4,9 +4,14 @@ import type { StatusKind } from './ui/controls.tsx';
 
 const labels: Record<Conversation['state']['status'], string> = { idle: '就绪', running: '运行中', waiting: '等待处理', interrupted: '已中断', failed: '执行失败', unknown: '待核实' };
 
+export function missingForkIdentity(conversation: Conversation): boolean {
+  return !!conversation.fork && conversation.error === 'native_creation_result_unknown';
+}
+
 /** The one place that turns a conversation's state into the status shown in lists, headers and search. */
 export function conversationStatus(conversation: Conversation): { status: StatusKind; label: string } {
   if (conversation.readiness === 'preparing') return { status: 'running', label: '正在准备' };
+  if (missingForkIdentity(conversation)) return { status: 'unknown', label: '分叉会话未确认' };
   if (conversation.readiness === 'blocked') return { status: 'unknown', label: '准备未完成' };
   return runStatus(conversation.state.status, !!conversation.unread);
 }

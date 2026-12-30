@@ -1,4 +1,5 @@
 import type { Conversation, WorkbenchOperation } from '../shared/workbench.ts';
+import { missingForkIdentity } from './conversation-status.ts';
 
 /** One conversation-level state hint: cannot verify, needs a person, or is still being confirmed. */
 export type AttentionTone = 'unknown' | 'blocked' | 'pending';
@@ -166,6 +167,13 @@ const stuck: Attention = {
 export function conversationAttention({ conversation, operations, stuckMessage = false, unknownLingered = false }: AttentionInput): Attention | null {
   // A removed workspace keeps its own explanation and restore entry where they are; it is not an execution hint.
   if (conversation.error === 'workspace_removed') return null;
+  // A fork in progress already has a creation notice. State reconciliation
+  // cannot look up a thread whose identity the native service never returned.
+  if (conversation.fork && conversation.readiness === 'preparing' && !conversation.error) return null;
+  if (missingForkIdentity(conversation)) return {
+    tone: 'blocked', title: '无法确认分叉对应的原生会话',
+    detail: '中书未能确认原生会话编号，无法继续发送或删除。可以回到来源对话继续，或在「管理对话」中归档此分叉。恢复分叉需要管理员核对原生记录。',
+  };
   // A conversation that was just created or opened starts as unknown until the first observation; during the grace
   // period that is a normal first read, so stay quiet and do not fall through to operation or stuck hints either.
   if (conversation.state.status === 'unknown' && !conversation.error && !unknownLingered) return null;

@@ -6,7 +6,7 @@ import { conversationListSchema, conversationResponseSchema, conversationTitleSc
 import { RequestError, request } from './workbench-client.ts';
 import type { WorkspaceAction } from './workspace-management.tsx';
 import { ConversationRow, WorkspaceActions, WorkspaceGroup } from './patterns/sidebar.tsx';
-import { conversationStatus, harnessLabel } from './conversation-status.ts';
+import { conversationStatus, harnessLabel, missingForkIdentity } from './conversation-status.ts';
 import type { StatusKind } from './ui/controls.tsx';
 
 const widthKey = 'zhongshu:sidebar-width';
@@ -315,8 +315,12 @@ export function ManageDialog({ conversation, workspaceLabel, csrf, close, change
           <button type="button" disabled={busy} onClick={() => setAttempt(value => value + 1)}>重新核对</button></>}
         {forkCheck === 'protected' && <><p>这段对话仍有直接分叉，暂不能删除。已归档的分叉也会保留来源。</p>
           <button type="button" disabled={busy} onClick={onForks}>查看直接分叉</button></>}
-        {forkCheck === 'leaf' && <><p>删除会清理原生对话和中书保存的内容，无法恢复。</p>
-          <button type="button" className="danger" disabled={busy} onClick={() => { setError(''); setConfirmDelete(true); }}>删除对话</button></>}
+        {forkCheck === 'leaf' && (missingForkIdentity(conversation)
+          ? <p>尚未确认分叉对应的原生会话，无法安全删除。归档会保留这条记录。</p>
+          : conversation.fork && conversation.readiness === 'preparing'
+            ? <p>正在创建分叉，请完成后再打开管理对话。</p>
+            : <><p>删除会清理原生对话和中书保存的内容，无法恢复。</p>
+              <button type="button" className="danger" disabled={busy} onClick={() => { setError(''); setConfirmDelete(true); }}>删除对话</button></>)}
       </div> : <p className="quiet">DSH 对话支持归档与恢复，不提供删除。闲置且没有待处理工作时，中书会释放观察资源。</p>}
       </>}
       {busy && <p role="status">{confirmDelete ? '正在删除并核实清理结果…' : '正在保存更改…'}</p>}

@@ -40,9 +40,14 @@ function parse<T>(schema: z.ZodType<T>, value: unknown): T {
   return parsed.data;
 }
 function conversationView(value: Conversation, unread: boolean, plan: ConversationView['plan']): ConversationView {
+  // Setup failure and interrupted startup can each leave a fork with or without a binding.
+  // Only a bound child can resume setup. Never expose the native ID to the browser.
+  let error = value.error;
+  if (value.fork && (error === 'conversation_preparation_incomplete' || error === 'native_creation_result_unknown'))
+    error = value.binding ? 'conversation_preparation_incomplete' : 'native_creation_result_unknown';
   return { id: value.id, title: value.title, harnessId: value.harnessId, workspaceId: value.workspaceId, archived: value.archived,
     ...(value.fork ? { fork: value.fork } : {}),
-    configuration: value.configuration, readiness: value.readiness, state: value.state, error: value.error, createdAt: value.createdAt,
+    configuration: value.configuration, readiness: value.readiness, state: value.state, error, createdAt: value.createdAt,
     ...(value.abandonedFirstOperationId ? { abandonedFirstOperationId: value.abandonedFirstOperationId } : {}),
     ...(value.subagents ? { subagents: value.subagents } : {}), ...(plan ? { plan } : {}), ...(value.automationId ? { automationId: value.automationId } : {}), unread };
 }
