@@ -32,6 +32,8 @@ fixture 可用 `node test/support/feature-fixture.ts reject-delete-next --root "
 
 M08：在运行、排队或未知状态尝试删除，应拒绝并保留可到达对话。空闲删除请求丢失响应或应用在原生清理后中断时，以同一对话再次删除/重启，核对持久阶段恢复和幂等结果。当前删除日志不保留正文，原生已完成后本地清理可独立恢复；失败的原生步骤可从管理入口重试。回归运行 `node --test test/conversation-deletions.test.ts test/workbench.test.ts`。本节是执行方法，不代表每个真实原生分支已取得证据。
 
+按 [C15 的 Codex 分叉回执](conversations.md#c15-对话分叉) 造出编号丢失的分叉。打开「管理对话」，应显示不能安全删除的原因和「归档对话」，不提供永久删除确认。归档后从「已归档」重新打开，来源的直接分叉仍包含它，来源仍受删除保护。`inspect-deletions` 中应没有针对这两段对话的调用。
+
 Codex 配置不一致的管理分支沿 [C12](conversations.md#c12--配置核验失败与未知发送) 取得空会话。先独立读回原生空闲、无待发送消息和运行子 Agent，再用 M03、M07 对同一身份归档、恢复并确认删除。可从标题栏「对话操作」选择「重命名、归档或删除」进入管理窗口。另做一份唯一标题的故障草稿，在另开发送前对该原生标题用 `spawn-subagents` 或 `disconnect`，管理请求应拒绝并保留对话；用 `complete-subagents` 或 `reconnect` 解除后重试。真实 Codex 的原生身份、队列与子 Agent 读回须用独立 Host 核对。
 
 ### 存储预算与清理

@@ -4,7 +4,7 @@ import { Button, IconButton, Kbd, Menu, MenuItem, StatusDot, modifierKey, type S
 import { WorkbenchFrame, useNarrow } from './patterns/workbench-frame.tsx';
 import { ConnectionStatus, SidebarAction, SidebarShell } from './patterns/sidebar.tsx';
 import { Toasts, type ToastView } from './patterns/toasts.tsx';
-import { conversationStatus, harnessLabel, nativeRunState, stateLabel } from './conversation-status.ts';
+import { conversationStatus, harnessLabel, missingForkIdentity, nativeRunState, stateLabel } from './conversation-status.ts';
 import { conversationAttention } from './conversation-attention.ts';
 import { ConversationAttention } from './patterns/conversation-attention.tsx';
 import { SettingsView, settingsTabs, type SettingsTab } from './settings-view.tsx';
@@ -982,7 +982,8 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
             {windowed && <p className="history-note">正在阅读较早的内容。<button className="text-button" onClick={backToLatest}>回到最新内容</button></p>}
             {snapshot?.history.error && <p className="history-note" role="status">{historyNotes[snapshot.history.error] ?? failures[snapshot.history.error] ?? historyNotes.native_history_unavailable}<button className="text-button" onClick={() => { if (selected) void load(selected); }}>重试</button></p>}
             {!snapshot && <p role="status" className="quiet">正在核对远端状态与历史…</p>}
-            {snapshot && visible.length === 0 && !snapshot.history.error && <p className="quiet conversation-start">{conversation?.readiness !== 'ready' ? '正在准备原生会话…' : snapshot.history.loaded ? '对话已准备好。说说你希望完成什么。' : '正在读取原生历史…'}</p>}
+            {snapshot && visible.length === 0 && !snapshot.history.error && !missingForkIdentity(snapshot.conversation) &&
+              <p className="quiet conversation-start">{conversation?.readiness !== 'ready' ? '正在准备原生会话…' : snapshot.history.loaded ? '对话已准备好。说说你希望完成什么。' : '正在读取原生历史…'}</p>}
             <AutomationTitles.Provider value={automationTitles}>
               <Transcript items={visible} conversation={selected} onQuote={quote} turnFiles={turnFiles} renderCollaboration={collaboration}
                 activeRun={running ? conversation?.state.runId : undefined} activeFile={readerTarget?.runId !== undefined && readerTarget.conversationId === selected ? { runId: readerTarget.runId, path: readerTarget.path } : undefined}

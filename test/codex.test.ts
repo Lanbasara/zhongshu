@@ -154,6 +154,46 @@ for (const status of ['interrupted', 'failed'] as const) test(`Codex preserves t
   assert.deepEqual(p.calls.filter(call => call.method === 'thread/fork').map(call => call.params.lastTurnId), ['cut', 'cut']);
 });
 
+test('Codex still binds the original fork when its receipt arrives after the normal RPC and browser deadlines', async t => {
+  let reply!: () => void;
+  const p = await peer(t, (request, socket) => {
+    if (request.method === 'thread/fork') {
+      reply = () => socket.send(JSON.stringify({ id: request.id, result: {
+        ...nativeConfiguration(), approvalPolicy: 'on-request', thread: { id: 'slow-child', forkedFromId: saved.id },
+      } }));
+      return NO_RESPONSE;
+    }
+    if (request.method === 'thread/turns/list') return { data: [{ id: 'cut', status: 'completed' }], nextCursor: null };
+  });
+  const bound: string[] = [];
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = p.adapter.fork!(saved, 'cut', 'Slow', child => bound.push(child.id));
+  await until(() => !!reply);
+  t.mock.timers.tick(50_000);
+  assert.deepEqual(bound, []);
+  reply();
+  assert.equal((await pending).id, 'slow-child');
+  assert.deepEqual(bound, ['slow-child']);
+  assert.equal(p.calls.filter(call => call.method === 'thread/fork').length, 1);
+  assert.ok(p.calls.some(call => call.method === 'thread/queue/list' && call.params.threadId === 'slow-child'));
+  assert.ok(!p.calls.some(call => call.method === 'thread/start' || call.method === 'turn/start'));
+});
+
+test('Codex bounds the extended wait to forks and never retries a missing identity', async t => {
+  const p = await peer(t, request => {
+    if (request.method === 'thread/fork' || request.method === 'thread/turns/list') return NO_RESPONSE;
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const fork = p.adapter.fork!(saved, 'cut', 'Slow', () => assert.fail('unconfirmed child'));
+  const points = p.adapter.forkPoints!(saved, ['cut']);
+  await until(() => p.calls.some(call => call.method === 'thread/fork') && p.calls.some(call => call.method === 'thread/turns/list'));
+  t.mock.timers.tick(20_000);
+  await assert.rejects(points, { code: 'codex_request_timeout' });
+  t.mock.timers.tick(100_000);
+  await assert.rejects(fork, { code: 'codex_request_timeout' });
+  assert.equal(p.calls.filter(call => call.method === 'thread/fork').length, 1);
+});
+
 test('Codex rejects a child with queued input or pending approvals before binding', async t => {
   let queued = true;
   const p = await peer(t, request => {

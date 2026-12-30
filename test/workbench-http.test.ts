@@ -301,6 +301,29 @@ test('a fork is a private, idempotent conversation with history but no new deliv
   assert.deepEqual(f.submissions, []);
 });
 
+test('a slow fork can return on the original HTTP request beyond the ordinary socket idle timeout', async t => {
+  const f = await fixture(t, {}, false, 'codex');
+  const source = f.seed(), id = randomUUID(), runId = 'cut';
+  // Compress the default idle budget without changing any fork-specific deadline.
+  f.app.server.setTimeout(100);
+  f.setState({ ...nativeState, runId, terminalRunId: runId, terminalStatus: 'completed' });
+  let calls = 0;
+  f.adapter.fork = async (parent, _turn, _title, bind) => {
+    calls++;
+    await new Promise(resolve => setTimeout(resolve, 300));
+    const child = { ...parent, id: 'late-child' };
+    bind(child);
+    return child;
+  };
+  const result = await f.request('/conversations/' + source + '/fork', { method: 'POST', body: { id, runId } });
+  assert.equal(result.status, 200);
+  assert.equal(result.body.conversation.id, id);
+  assert.equal(result.body.conversation.readiness, 'ready');
+  assert.equal(f.store.getConversation(id)?.binding?.id, 'late-child');
+  assert.equal(calls, 1);
+  assert.equal(f.app.server.timeout, 100);
+});
+
 test('fork checks the live catalog for inherited and custom settings and isolates the Plan choice at selection time', async t => {
   const f = await fixture(t, {}, false, 'codex');
   Object.assign(f.adapter, { planMode: 'per-turn' });
@@ -462,6 +485,7 @@ test('a bound fork survives a restart, rejects changed inputs and cannot dispatc
     assert.equal(forks, 1);
   } finally { release(); }
   assert.equal((await first).body.error, 'fork_unconfirmed');
+  assert.equal((await f.request(child+'/state')).body.conversation.error, 'conversation_preparation_incomplete');
   assert.equal((await f.request(child+'/verify-fork', { ...verify, authenticated: false })).status, 401);
   assert.equal((await f.request(child+'/verify-fork', { ...verify, headers: { 'x-csrf-token': '' } })).status, 403);
   for (const change of [{ plan: false }, { selection: { ...configuration, permissionId: 'other' } }, { selection: undefined }]) {
@@ -546,6 +570,22 @@ test('a mismatched native identity leaves no child or deletion lock, while an un
   assert.equal(calls, 1);
   assert.equal(f.store.getConversation(uncertain)?.readiness, 'blocked');
   assert.equal(f.store.hasForks(source), true);
+  const path = '/conversations/' + uncertain;
+  const snapshot = snapshotSchema.parse((await f.request(path)).body);
+  assert.equal(snapshot.conversation.error, 'native_creation_result_unknown');
+  assert.equal(snapshot.conversation.state.configurationVerified, false);
+  assert.deepEqual(snapshot.operations, []);
+  f.adapter.delete = async () => assert.fail('unknown fork must not delete a native thread');
+  const remove = await f.request(path + '/delete', { method: 'POST', body: { confirm: true } });
+  assert.equal(remove.body.error, 'conversation_preparation_incomplete');
+  const archive = await f.request(path + '/manage', { method: 'POST', body: { action: 'archive', archived: true } });
+  assert.equal(archive.body.conversation.archived, true);
+  assert.equal(f.store.hasForks(source), true);
+  // Even a later observation error must not turn an unbound fork into a local-only deletion.
+  f.store.setConversationState(uncertain, { error: 'native_observation_unavailable' });
+  await assert.rejects(f.workbench.deleteConversation(uncertain), { code: 'conversation_preparation_incomplete' });
+  assert.equal(f.store.deletions.get(uncertain), null);
+  assert.equal(calls, 1);
 });
 
 test('a stale deletion confirmation cannot bypass a new or archived direct fork', async t => {

@@ -11,6 +11,7 @@ import { constants, existsSync, lstatSync, mkdirSync, openSync, closeSync, readF
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import type { Binding, HarnessAdapter, HarnessId, HarnessInput, NativeItem, NativeState, Receipt } from '../../src/harness/types.ts';
@@ -40,7 +41,7 @@ const repository = fileURLToPath(new URL('../../', import.meta.url));
 const cliSchema = z.object({
   command: z.enum(['serve', 'init', 'reset', 'inspect', 'inspect-deletions', 'reject-delete-next', 'complete', 'prove', 'seed', 'disconnect', 'reconnect', 'unknown-receipt', 'reject-next', 'fail-create', 'mismatch-next-create', 'repair', 'disable-skills', 'usage-full', 'usage-compact', 'usage-total-only',
     'spawn-subagents', 'complete-subagents', 'subagent-team', 'unknown-subagent-stop', 'append', 'tool-step', 'fail',
-    'turns','reject-fork','lose-fork','wait-for-approval','unverified-turn','interrupt']),
+    'turns','reject-fork','lose-fork','slow-fork','lose-fork-id','wait-for-approval','unverified-turn','interrupt']),
   root: z.string().min(1).max(4096).refine(isAbsolute),
   port: z.coerce.number().int().min(1024).max(65535).default(4391),
   title: z.string().min(1).max(200).optional(),
@@ -62,7 +63,7 @@ const recordSchema = z.object({
   offline: z.boolean(), unknownReceipt: z.boolean(), hidden: z.boolean(), revision: z.number().int().min(0),
   skillsDisabled: z.boolean().optional(), usage: usageSchema.optional(),
   rejectDeleteNext: z.boolean().optional(),
-  forkFault: z.enum(['reject-fork','lose-fork']).optional(),
+  forkFault: z.enum(['reject-fork','lose-fork','slow-fork','lose-fork-id']).optional(),
   ends: z.record(z.string(),z.enum(['completed','interrupted','failed'])).optional(),
   /** Synthetic sub-agents. They prove workbench and browser behaviour only, never native multi-agent semantics. */
   subagents: z.array(z.object({ id: z.string().regex(/^[a-z0-9-]{1,80}$/), parentId: z.string().max(240), name: z.string().max(200), task: z.string().max(2000),
@@ -210,7 +211,8 @@ async function main() {
             const [name, command] = steps[index % steps.length]!;
             value.items.push({ id: `tool:${runId}:${index}`, kind: 'tool', text: '', status: 'running', runId, tool: { name, input: command, output: `FIXTURE TOOL OUTPUT ${index + 1}` } });
           }
-          if (input.command === 'reject-fork' || input.command === 'lose-fork') value.forkFault = input.command;
+          if (input.command === 'reject-fork' || input.command === 'lose-fork' ||
+              input.command === 'slow-fork' || input.command === 'lose-fork-id') value.forkFault = input.command;
           if (input.command === 'wait-for-approval' && value.state.status === 'running') value.state.status = 'waiting';
           if (input.command === 'unverified-turn') value.state.status = 'unknown';
           if (input.command === 'turns') {
@@ -367,7 +369,7 @@ async function main() {
         if (end < 0 || !original.ends?.[runId] || original.forkFault === 'reject-fork') throw new HarnessError('fork_rejected');
         const binding = await this.create({ cwd: source.cwd, configuration: options?.configuration ?? source.configuration, title }, value => {
           if (id === 'dsh') value.details.atSeq = end;
-          onBound(value);
+          if (original.forkFault !== 'slow-fork' && original.forkFault !== 'lose-fork-id') onBound(value);
         });
         const child = checked(binding);
         child.items = original.items.slice(0, end + 1).map((item, index) => id === 'dsh' && item.kind === 'user'
@@ -379,6 +381,8 @@ async function main() {
         }
         child.state = { ...child.state, runId };
         save(child);
+        if (original.forkFault === 'lose-fork-id') throw new Error('fixture_lost_identity');
+        if (original.forkFault === 'slow-fork') { await delay(50_000); onBound(binding); }
         if (original.forkFault === 'lose-fork') throw new Error('fixture_lost_setup');
         return binding;
       },

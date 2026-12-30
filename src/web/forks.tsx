@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { GitFork, ListTree, SlidersHorizontal } from 'lucide-react';
-import { conversationResponseSchema, forkConversationSchema, forkPointsSchema, forksSchema,
+import { conversationResponseSchema, conversationStateSchema, forkConversationSchema, forkPointsSchema, forkResponseWaitMs, forksSchema,
   type Conversation, type ForkInput, type ForkPoints, type WorkbenchConfiguration, type WorkbenchItem } from '../shared/workbench.ts';
 import { request, RequestError } from './workbench-client.ts';
 import { Button, MenuItem } from './ui/controls.tsx';
 import { normalizeDraftPreference } from './conversation-configuration-label.ts';
+import { missingForkIdentity } from './conversation-status.ts';
 
 const pendingKey = (id:string) => 'zhongshu:fork:' + id;
 function pending(id:string) {
@@ -66,6 +67,9 @@ export function useForks({conversation,visible,enabled,csrf,catalogs,choose,repo
   const latest = data?.latestRunId;
   const sending = !!id && busy.current.has(id);
   const locked = sending || !!retry;
+  const creating = (retry && sending) || (conversation?.fork && conversation.readiness === 'preparing');
+  const needsVerification = conversation?.fork && !conversation.archived && !missingForkIdentity(conversation) &&
+    (conversation.readiness !== 'ready' || !conversation.state.configurationVerified);
   const submit = async (source:string, input?:ForkInput) => {
     if (busy.current.has(source) || source !== view.current.id) return;
     const origin = view.current;
@@ -81,12 +85,27 @@ export function useForks({conversation,visible,enabled,csrf,catalogs,choose,repo
     };
     try {
       const {conversation:child} = await request('/conversations/'+source+(input ? '/fork' : '/verify-fork'),conversationResponseSchema,
-        {csrf,body:input ?? {},timeoutMs:45000});
+        {csrf,body:input ?? {},timeoutMs:forkResponseWaitMs});
       if (input && pending(source)?.id !== input.id) return;
       clear();
       if (origin === view.current && input) choose(child.id);
     } catch (reason) {
       if (input && pending(source)?.id !== input.id) return;
+      // The server may outlive the browser's wait. Read the exact reservation once,
+      // never infer a child from its title or issue a second native fork.
+      const uncertain = reason instanceof TypeError || (reason instanceof DOMException && reason.name === 'TimeoutError') ||
+        (reason instanceof RequestError && reason.code === 'fork_unconfirmed');
+      if (input && origin === view.current && uncertain) {
+        const result = await request('/conversations/'+input.id+'/state', conversationStateSchema).catch(() => undefined);
+        if (origin !== view.current || pending(source)?.id !== input.id) return;
+        const child = result?.conversation;
+        if (child?.id === input.id && child.fork?.sourceId === source && child.fork.runId === input.runId &&
+          (child.readiness !== 'blocked' || missingForkIdentity(child))) {
+          clear();
+          choose(child.id);
+          return;
+        }
+      }
       const refused = reason instanceof RequestError && [400,404,409].includes(reason.status) &&
         !['fork_unconfirmed','fork_configuration_mismatch','fork_source_unavailable'].includes(reason.code);
       if (refused) clear();
@@ -117,14 +136,16 @@ export function useForks({conversation,visible,enabled,csrf,catalogs,choose,repo
       {!conversation.archived && <MenuItem disabled={!latest || locked} onSelect={() => latest && start(latest,true)}><SlidersHorizontal size={15}/>自定义分叉…</MenuItem>}
       <MenuItem onSelect={() => setList(conversation)}><ListTree size={15}/>查看直接分叉</MenuItem>
     </>,
-    recovery:conversation && (retry || (conversation.fork && (conversation.readiness !== 'ready' || !conversation.state.configurationVerified) && !conversation.archived)) &&
+    recovery:conversation && (creating
+      ? <p className="state-notice" role="status">正在创建分叉，历史较长时可能需要多等一会儿。可以先切换对话。</p>
+      : (retry || needsVerification) &&
       <p className="state-notice" role="status">{retry ? '核对分叉结果时会沿用原操作编号。' : '分叉配置尚未核实，已暂停发送。'}
         <Button size="small" disabled={sending} onClick={() => void submit(conversation.id,retry)}>{sending ? '正在核对…' : '核对分叉结果'}</Button>
         {retry && !sending && <Button size="small" variant="quiet" onClick={() => {
           try { sessionStorage.removeItem(pendingKey(conversation.id)); update(value => value+1); }
           catch { error('无法清除待核对记录，请允许此页面使用会话存储后重试。'); }
         }}>保留结果，结束核对</Button>}
-      </p>,
+      </p>),
     dialogs:<>
       {custom && custom.source.id === id && <ForkDialog choice={custom} catalogs={catalogs} close={() => setCustom(undefined)}
         create={selection => void submit(custom.source.id,{selection,id:crypto.randomUUID(),plan:custom.plan,runId:custom.runId})}/>}

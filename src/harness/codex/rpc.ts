@@ -12,6 +12,10 @@ const envelope = z.object({
 // Two native image results can each carry up to 8 MiB of base64.
 const MAX_FRAME = 20 * 1024 * 1024;
 const MAX_PENDING = 64;
+// A large fork can take longer than both a normal RPC and the page's wait. Its reply
+// is the only authoritative child ID. Keep the original request correlated on this
+// connection even if the browser has already switched to reading the reservation.
+const FORK_TIMEOUT_MS = 120_000;
 
 export class RpcError extends HarnessError {
   readonly nativeCode: number | undefined;
@@ -181,7 +185,7 @@ export class CodexRpc {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new RpcError('codex_request_timeout'));
-      }, 20_000);
+      }, method === 'thread/fork' ? FORK_TIMEOUT_MS : 20_000);
       const deletion = method === 'thread/delete' ? z.object({ threadId: z.string().min(1).max(512) }).safeParse(params) : undefined;
       this.pending.set(id, { resolve, reject, timer, ...(deletion?.success ? { deleteThreadId: deletion.data.threadId } : {}) });
       ws.send(payload, error => {

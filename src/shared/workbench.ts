@@ -128,6 +128,8 @@ export const forkConversationSchema = z.object({
   selection: configurationSchema.omit({ agentPreset: true }).strict().optional(),
 }).strict();
 export type ForkInput = z.infer<typeof forkConversationSchema>;
+/** After this wait the browser reads the reserved conversation, while native creation continues. */
+export const forkResponseWaitMs = 45_000;
 export const forkPointsSchema = z.object({
   latestRunId: identifierSchema.optional(),
   points: z.array(z.object({ runId: identifierSchema, status: z.enum(['completed','interrupted','failed']) }).strict()).max(201),
