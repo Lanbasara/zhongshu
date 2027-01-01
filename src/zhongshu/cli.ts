@@ -143,6 +143,8 @@ export function formatResult(result: Result): string {
   if (unavailable.length) lines.push('暂不可读 ' + unavailable.join(' '));
   if (windowIncomplete) lines.push('相邻消息未查完。');
   if (result.next) lines.push(`尚未查完，续查用 zhongshu history ${result.action} --cursor ${result.next}`);
+  if (result.action === 'read' && result.sources.some(s => s.messages?.length))
+    lines.push('以上只证明当时的说法。若问现在，请核对用户指定的最新资料。缺少资料时写明“现状未核实”，不能从没有后续推断状态延续。');
   return lines.join('\n');
 }
 

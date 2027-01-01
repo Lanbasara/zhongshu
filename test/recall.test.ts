@@ -222,6 +222,7 @@ test('a later question with the name can lead back to an unnamed correction in o
   assert.ok(formatResult(result).includes(command));
   const earlier = await f.query(...command.split(' ').slice(2));
   assert.deepEqual(earlier.sources[0]?.messages?.map(m => m.text), ['蓝单计划分两批', '改了，取消第二批。']);
+  assert.match(formatResult(earlier), /只证明当时的说法.*现状未核实/);
 });
 
 test('the suggested second call reaches a late correction without replaying every intervening remark', async t => {
