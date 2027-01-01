@@ -18,6 +18,7 @@ import { createPush } from './push.ts';
 import { createPushTriggers } from './push-triggers.ts';
 import { createHarnessAccounts } from './harness-accounts.ts';
 import { createAgentNotifications } from './agent-notifications.ts';
+import { createHistoryTool } from './history/tool.ts';
 import { createAgentTools } from './agent-tools.ts';
 import { sichenRoutes } from './sichen-api.ts';
 import { createAutomations } from './automations.ts';
@@ -57,6 +58,7 @@ async function main() {
     automations = createAutomations(db, workbench, harnesses.adapters, notifications, event => app?.log.info(event));
     // The agent tool endpoint exists only where the operator configured it beside the native Hosts (ADR 0021).
     if (harnesses.agentTools) tools = createAgentTools({ token: harnesses.agentTools.token, port: harnesses.agentTools.port, version: metadata?.version ?? 'development', notify: (summary, file) => notifications.notify(summary, file),
+      history: createHistoryTool({ registry, store, adapters: harnesses.adapters }, metadata?.version ?? 'development'),
       record: summary => automations!.results.record(summary),
       routes: sichenRoutes({ operations: automations.operations, workbench, version: metadata?.version ?? 'development', ...(metadata?.revision ? { revision: metadata.revision } : {}) }),
       ...(harnesses.agentTools.browser ? { browser: true } : {}) });

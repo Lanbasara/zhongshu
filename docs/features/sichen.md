@@ -38,7 +38,7 @@ Agent 在 Codex 或 DSH 的 shell 里运行 `sichen …`。人也可以在 DSH �
 ## Gotchas
 
 - **指导不是任务迁移或执行授权。** `initialize` 只下发共同说明，不改写或审查任务 prompt，也不自动更新已存任务。客户端取得说明、Host 把它放入模型上下文、模型按它编写并执行任务是不同证明层；仅协议回归不能证明后两层。
-- **令牌文件。** 命令默认读 `/links/sichen-token`，可用 `SICHEN_TOKEN_FILE` 改；回环地址默认 `http://127.0.0.1:3100`，可用 `SICHEN_URL` 改。令牌和通知工具用的是同一个，只授权通知、回填结论和司辰的操作。
+- **令牌文件。** 命令默认读 `/links/sichen-token`，可用 `SICHEN_TOKEN_FILE` 改；回环地址默认 `http://127.0.0.1:3100`，可用 `SICHEN_URL` 改。与通知、回填结论和 [History](history.md) 共用同一工作台工具令牌。持有者可按名称选择任一有效登记工作区读史。
 - **时区。** 命令用本机时区；VPS 的 DSH 容器设成了上海时间。`--tz` 可以换。
 - **cron 写法不能设开始或结束日期**；需要结束日期时，改用 `--every` 或 `--monthly`。
 - **网页只能编辑每天、每周、一次性和固定间隔的时间。** 按月和 cron 的任务只显示，时间用 `sichen schedule edit` 改。

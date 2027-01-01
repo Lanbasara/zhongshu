@@ -12,20 +12,30 @@ type Page = Progress & {
 };
 const handle = () => randomBytes(12).toString('base64url');
 const day = 86_400_000;
-const cost = (r: Reply) => {
+type Output = 'text' | 'json' | 'both';
+const cost = (r: Reply, output: Output) => {
   const json = JSON.stringify(r), text = renderHistory(r);
-  return { chars: Math.max([...json].length,[...text].length), bytes: Math.max(Buffer.byteLength(json),Buffer.byteLength(text)) };
+  const pageChars = Math.max([...json].length,[...text].length);
+  const pageBytes = Math.max(Buffer.byteLength(json),Buffer.byteLength(text));
+  // Each representation must fit a page. Charge the cumulative quota for what was delivered.
+  const sent = output === 'text' ? text : output === 'json' ? json : undefined;
+  return { pageChars, pageBytes, chars:sent ? [...sent].length : pageChars, bytes:sent ? Buffer.byteLength(sent) : pageBytes };
 };
 function nextStep(r: Reply) {
   if (r.cursor) return 'more ' + r.cursor;
-  if (r.stop.includes('budget')) return '本次预算已到，保留已核实的位置';
+  if (r.stop.includes('budget')) return '调查额度已到，报告未查部分，必要时缩小范围重新 find';
+  if (r.stop.some(c => ['offline','disabled','unsupported','incompatible'].includes(c))) return '部分来源不可读，用 doctor 核对接入和版本';
+  if (r.stop.some(c => c.startsWith('source_') || c === 'compacted_no_original')) return '原件无法复核，检查归档组或重新查找';
   const item = r.items[0];
-  if (!item) return '核对范围、写法和缺口';
-  if (r.action === 'list' || r.action === 'trace') return 'locate ' + item.at;
+  if (!item) return r.status === 'partial' ? '有缺口，核对来源与范围后重查' : '核对范围、写法和缺口';
+  if (r.action === 'trace') return '同一原话只计一次。用该行 boundary 查本场后续，父场另用 locate 核对';
+  if (r.action === 'list') return 'locate ' + item.at + ' --stdin';
+  if (r.action === 'find') return 'after ' + item.at + ' 查改口，加 --role all 同看选项。继承用 trace 核对';
+  if (r.action === 'around') return '指代已清楚即可停，截断用 read，跨场条件回查对应原话';
   return (item.truncated ? 'read ' : r.action === 'after' ? 'around ' : 'after ') + item.at;
 }
 
-/** One trusted server investigation. No HTTP/tool entry, global result cache or persisted cursor. */
+/** One trusted, bounded investigation. Only the server owns its scope and cursor state. */
 export class HistoryInvestigation {
   private readonly scope: Scope;
   private readonly targets = new Map<string,Target>();
@@ -104,7 +114,7 @@ export class HistoryInvestigation {
     return { ...start, scenes:[c,...edges], clipped:!!forks.next, cut };
   }
 
-  async run(input: unknown): Promise<Reply> {
+  async run(input: unknown, output: Output = 'both'): Promise<Reply> {
     if (this.busy) return errorReply('busy');
     this.busy = true;
     let budget: ScanBudget | undefined;
@@ -121,10 +131,10 @@ export class HistoryInvestigation {
       if (q.action === 'more') this.pages.delete(q.cursor);
       s.requests++;
       budget = new ScanBudget(this.scope,s);
-      const result = await this.execute(page,budget);
+      const result = await this.execute(page,budget,output);
       this.check();
       for (const c of budget.dependencies.values()) this.scope.check(c);
-      const used = cost(result);
+      const used = cost(result,output);
       if (!this.fits(used)) fail('budget');
       s.chars += used.chars; s.output += used.bytes;
       return result;
@@ -147,11 +157,12 @@ export class HistoryInvestigation {
       }
     }
   }
-  private fits(size: {chars:number;bytes:number}) {
-    return size.chars <= Math.min(1600,6000-this.spent.chars) && size.bytes <= Math.min(8192,24*1024-this.spent.output);
+  private fits(size: ReturnType<typeof cost>) {
+    return size.pageChars <= 1600 && size.pageBytes <= 8192 &&
+      size.chars <= 6000-this.spent.chars && size.bytes <= 24*1024-this.spent.output;
   }
 
-  private async execute(page: Page, budget: ScanBudget): Promise<Reply> {
+  private async execute(page: Page, budget: ScanBudget, output: Output): Promise<Reply> {
     const { q, scenes, seen, contents } = page;
     const initialIndex = page.index;
     const scope = this.scope;
@@ -159,9 +170,10 @@ export class HistoryInvestigation {
     const anchor = q.action === 'reopen' ? q.source : 'at' in q ? this.target(q.at).source : undefined;
     const limit = 'limit' in q ? q.limit : 7;
     const cursor = handle();
+    const workspace = this.check();
     const coverage: NonNullable<Reply['coverage']> = { scanned:0, pending:0, complete:false, gaps:[] };
     const r: Reply = { v:1, action:q.action, status:'partial', items:[], coverage,
-      scope:{workspace:this.check().id,archive:scope.archive,...('from' in q ? {from:q.from,until:q.until} : {})},
+      scope:{workspace:workspace.id,label:workspace.label,archive:scope.archive,...('from' in q ? {from:q.from,until:q.until} : {})},
       stop:[], next:'' };
     let attempted = false;
     const summarize = (more: boolean) => {
@@ -170,7 +182,7 @@ export class HistoryInvestigation {
       const available = s.requests < 12 && s.calls+budget.calls < 120 && s.scenes+budget.scenes < 48 &&
         s.ms+ms < 30_000 && s.bytes+budget.bytes < 24*1024**2;
       r.budget = { calls:budget.calls, bytes:budget.bytes, ms, remaining:12-s.requests,
-        totalCalls:s.calls+budget.calls,totalBytes:s.bytes+budget.bytes };
+        totalCalls:s.calls+budget.calls,totalBytes:s.bytes+budget.bytes, charsBefore:6000-s.chars };
       r.cursor = more && available ? cursor : undefined;
       coverage.pending = scenes.length-page.index;
       const empty = !scenes.length && q.action === 'find';
@@ -189,7 +201,7 @@ export class HistoryInvestigation {
     const append = (row: Row, split = false): boolean => {
       r.items.push(row);
       summarize(true);
-      if (this.fits(cost(r))) return true;
+      if (this.fits(cost(r,output))) return true;
       if (split && row.text && row.span) {
         const chars = [...row.text];
         let low = 0, high = chars.length;
@@ -197,7 +209,7 @@ export class HistoryInvestigation {
         while (low < high) {
           const n = Math.ceil((low+high)/2);
           row.text = chars.slice(0,n).join(''); row.span[1] = row.span[0]! + n;
-          if (this.fits(cost(r))) low = n; else high = n-1;
+          if (this.fits(cost(r,output))) low = n; else high = n-1;
         }
         if (low > 0) { row.text = chars.slice(0,low).join(''); row.span[1] = row.span[0]! + low; return true; }
       }
@@ -232,7 +244,7 @@ export class HistoryInvestigation {
       }
       // Reserve space for a failure even when previous sources used almost all of the output.
       summarize(true);
-      if (page.index > initialIndex && cost(r).chars > 1410) break;
+      if (page.index > initialIndex && cost(r,output).pageChars > 1410) break;
       const window = new Window(q,page,page.index === 0 ? anchor : undefined);
       try {
         const result = await scan(budget,c,window.visit);
@@ -267,12 +279,12 @@ export class HistoryInvestigation {
     }
     summarize(page.index < scenes.length);
     if (r.cursor) {
-      const used = cost(r);
+      const used = cost(r,output);
       if ((r.items.length === 0 && initialIndex === page.index) || this.spent.chars+used.chars+500 > 6000 ||
           this.spent.output+used.bytes+500 > 24*1024) {
         delete r.cursor;
         r.stop = r.stop.map(code => code === 'page_limit' ? 'budget' : code);
-        r.next = '本次预算已到，保留已核实的位置';
+        r.next = nextStep(r);
       } else this.pages.set(cursor,page);
     }
     return r;

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -12,15 +13,17 @@ import { productMigrations } from '../src/server/migrations.ts';
 import { createWorkbenchStore } from '../src/server/workbench-store.ts';
 import { WorkspaceRegistry } from '../src/server/workspace-registry.ts';
 import { HistoryInvestigation, renderHistory } from '../src/server/history/index.ts';
+import { createAgentTools } from '../src/server/agent-tools.ts';
+import { createHistoryTool } from '../src/server/history/tool.ts';
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, clock = Date.UTC(2026,9,10,16)) {
   const root = realpathSync(mkdtempSync(join(tmpdir(),'history-')));
   const db = openDatabase(join(root,'db'), productMigrations);
   t.after(() => { db.close(); rmSync(root,{recursive:true,force:true}); });
   const spaces = ['A','B'].map(id => ({id,label:id,directory:join(root,id)}));
   for (const space of spaces) mkdirSync(space.directory);
   const registry = new WorkspaceRegistry(db,spaces,[]);
-  let now = Date.UTC(2026,9,10,16);
+  let now = clock;
   const store = createWorkbenchStore(db,{now:()=>now});
   const native = new Map<string,EvidenceMessage[]>();
   const compacted = new Set<string>();
@@ -331,4 +334,144 @@ test('DSH passive events pin the cut, reject holes and exclude runtime and repla
   assert.deepEqual(calls,[[4,5],[4,2]]);
   hole=true;
   await assert.rejects(read(),{code:'no_progress'});
+});
+
+function endpoint(t: TestContext) {
+  const f = fixture(t, Date.now()-10000);
+  const token = randomUUID();
+  f.registry.rename('A','编程');
+  f.registry.rename('B','投资');
+  const tools = createAgentTools({token, port:0, version:'test', history:createHistoryTool(f.deps,'test'),
+    notify:() => ({refused:'disabled'}), record:() => ({refused:'disabled'})});
+  t.after(() => tools.close());
+  const rpc = (method: string, args?: unknown, auth = token) => tools.inject({method:'POST',url:'/mcp',
+    headers:{authorization:'Bearer '+auth}, payload:{jsonrpc:'2.0',id:1,method,params:{name:'history',arguments:args}}});
+  const call = async (args: object) => JSON.parse((await rpc('tools/call',{...args,format:'json'})).json().result.content[0].text);
+  return {...f,tools,token,rpc,call};
+}
+
+test('agent discovers history, names a single workspace and follows its positions across MCP calls',async t => {
+  const f = endpoint(t);
+  f.create('codex').say('甲股份 A_ONLY');
+  const b = f.create('dsh','B');
+  b.say('甲股份 B_ONLY'); b.say('选一或二','assistant'); b.say('改第二个');
+  const other = f.create('codex','B'); other.say('123456');
+  const bad = await f.rpc('tools/call',{action:'list',workspace:'投资'},randomUUID());
+  assert.equal(bad.statusCode,401);
+  assert.doesNotMatch(bad.body,/投资|同名/);
+  const schema = (await f.rpc('tools/list')).json().result.tools.at(-1);
+  assert.equal(schema.name,'history');
+  assert.ok(schema.inputSchema.properties.action.enum.includes('after'));
+  assert.match((await f.call({action:'help'})).next,/after/);
+  assert.match((await f.call({action:'doctor',workspace:'投资'})).next,/codex.*dsh/);
+  for (const input of [find,{...find,workspace:'未知'},{...find,cwd:f.root}]) {
+    assert.deepEqual((await f.call(input)).stop,['workspace_required']);
+  }
+  for (const input of [{...find,workspace:'投资',cwd:f.root+'/A'}, {...find,principal:'admin'}, {...find,terms:['\n']},
+    {action:'read',at:'bad'}, {action:'reopen',source:{}}, {...find,cwd:f.root+'/A/../B'}]) {
+    assert.deepEqual((await f.call(input)).stop,['invalid']);
+  }
+  assert.equal(f.calls.length,0);
+  const a = await f.call({...find,cwd:f.root+'/A/src'});
+  assert.match(a.items[0].text,/A_ONLY/);
+  const r = await f.call({...find,workspace:'投资',limit:1});
+  assert.deepEqual(r.terms.tried,find.terms);
+  assert.equal(r.scope.label,'投资');
+  assert.ok(r.cursor);
+  const more = {action:'more',cursor:r.cursor};
+  assert.deepEqual((await f.call({...more,workspace:'编程'})).stop,['denied']);
+  const page = await f.call(more);
+  assert.deepEqual((await f.call(more)).stop,['expired']);
+  assert.doesNotMatch(JSON.stringify([r,page]),/A_ONLY/);
+  const at = [...r.items,...page.items].find(row => row.conversation === b.id).at;
+  assert.deepEqual((await f.call({action:'read',at,workspace:'编程'})).stop,['denied']);
+  assert.deepEqual((await f.call({action:'trace',at,archive:'include'})).stop,['denied']);
+  const correction = await f.call({action:'after',at});
+  assert.equal(correction.items[0].text,'改第二个');
+  assert.equal((await f.call({action:'around',at:correction.items[0].at})).items[0].text,'选一或二');
+  f.registry.rename('A','投资');
+  assert.deepEqual((await f.call({...find,workspace:'投资'})).stop,['workspace_required']);
+  f.registry.remove('B');
+  assert.deepEqual((await f.call({action:'read',at,workspace:'投资'})).stop,['denied']);
+  assert.deepEqual((await f.call({action:'read',at})).stop,['denied']);
+});
+
+test('history client runs without state files, uses stdin and honors protocol and expiry errors',async t => {
+  const f = endpoint(t);
+  f.create('codex').say('甲股份 A_ONLY');
+  const b = f.create('dsh','B'); b.say('甲股份 B_ONLY'); b.say('改第二个');
+  await f.tools.listen();
+  const path = join(f.root,'token');
+  writeFileSync(path,f.token,{mode:0o600});
+  const run = (args:string[],stdin='',file=path) => new Promise<{text:string;code:number}>((resolve,reject) => {
+    const child = execFile(process.execPath,['--input-type=module','-e',
+      `import {main} from '${new URL('../src/history/cli.ts',import.meta.url).href}';process.exitCode=await main(process.argv.slice(1))`,
+      'history',...args],{cwd:f.root+'/A',timeout:10000,encoding:'utf8',env:{
+        ZHONGSHU_HISTORY_URL:'http://127.0.0.1:'+f.tools.port(), ZHONGSHU_HISTORY_TOKEN_FILE:file,
+      }},(err,text,stderr) => {
+        if (stderr || text.includes(f.token) || err && typeof err.code !== 'number') return reject(Error('unsafe or failed client'));
+        resolve({text,code:Number(err?.code ?? 0)});
+      });
+    child.stdin!.end(stdin);
+  });
+  assert.match((await run(['--help'])).text,/--stdin/);
+  assert.match((await run(['doctor'])).text,/编程/);
+  assert.equal((await run(['list','--json'],'',path+'-absent')).code,3);
+  assert.equal((await run(['find','secret'])).code,2);
+  const words = JSON.stringify(find.terms);
+  const r = await run(['find','--workspace','投资','--stdin','--json'],words);
+  assert.equal(r.code,0);
+  const at = JSON.parse(r.text).items[0].at;
+  assert.match(r.text,/B_ONLY/);
+  assert.match((await run(['after',at])).text,/改第二个/);
+  assert.match((await run(['find','--stdin'],words)).text,/A_ONLY/);
+  assert.equal((await run(['read',at,'--workspace','编程'])).code,3);
+  assert.equal((await run(['more','0123456789abcdef'])).code,4);
+  assert.equal((await run(['more','-123456789abcdef'])).code,4);
+  assert.deepEqual((await f.call({action:'list',v:2})).stop,['incompatible']);
+});
+
+test('history budgets charge delivered text and retire positions on expiry or capacity pressure', async t => {
+  const f = endpoint(t);
+  const c = f.create('dsh','B'); c.say('甲股份'); c.say('建议还是计划','assistant'); c.say('执行要另核');
+  const start = await f.call({...find,workspace:'投资'});
+  const at = start.items[0].at;
+  let remaining = 6000 - [...JSON.stringify(start)].length;
+  for (let n = 0; n < 10; n++) {
+    const response = (await f.rpc('tools/call',{action:'after',at,role:'all'})).json().result;
+    const text = response.content[0].text;
+    assert.equal(response._meta.exit,0);
+    assert.ok(text.includes('本页前余 '+remaining+' 字'));
+    assert.match(text,/中书对话=.*建议还是计划/);
+    remaining -= [...text].length;
+  }
+  assert.ok(remaining>0);
+  for (let n = 0; n < 32; n++) await f.call({action:'list',workspace:'投资'});
+  assert.deepEqual((await f.call({action:'read',at})).stop,['expired']);
+  for (let n = 0; n < 77; n++) await f.call({action:'list',workspace:'投资'});
+  assert.deepEqual((await f.call({action:'list',workspace:'投资'})).stop,['rate_limit']);
+});
+
+test('history never guesses at current workspaces or accepts an invalid protocol, even with a good token', async t => {
+  const f = endpoint(t);
+  const headers = {authorization:'Bearer '+f.token};
+  const args = {...find,workspace:'编程'};
+  const payload = {jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'history',arguments:args}};
+  const post = (body:unknown,origin?:string) => f.tools.inject({method:'POST',url:'/mcp',headers:{
+    ...headers,'content-type':'application/json',...(origin?{origin}:{})},payload:JSON.stringify(body)});
+  assert.equal((await post(payload,'https://example.com')).statusCode,403);
+  const batch = await post([payload,{...payload,id:2}]);
+  assert.equal(batch.headers['cache-control'],'no-store');
+  assert.equal(batch.json().length,2);
+  assert.deepEqual((await f.call({...args,archive:'all'})).stop,['invalid']);
+  assert.deepEqual((await f.call({action:'doctor',cwd:f.root+'/AB'})).stop,['workspace_required']);
+  assert.deepEqual((await f.call({action:'doctor',workspace:'编程',v:0})).stop,['incompatible']);
+  f.deps.adapters.delete('dsh');
+  assert.match((await f.call({action:'doctor',workspace:'投资'})).next,/dsh 未启用/);
+  const c = f.create('codex'); c.say('甲股份');
+  f.failures.set(c.binding,'incompatible');
+  const failed = await f.call(args);
+  assert.equal(failed.status,'partial');
+  assert.deepEqual(failed.terms.untried,find.terms);
+  assert.match(failed.next,/doctor/);
 });

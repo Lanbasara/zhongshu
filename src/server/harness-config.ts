@@ -16,7 +16,7 @@ const configuration = z.object({
   workspaceRoots: z.array(z.object({ id: workspaceIdSchema, label: workspaceLabelSchema, directory: absolutePath }).strict()).max(16).default([]),
   codex: z.object({ socketPath: absolutePath, workspaceToolsProfile: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/).optional(), pluginManagerSocketPath: absolutePath.optional() }).strict().optional(),
   dsh: z.object({ launchFile: absolutePath, maintenanceExecutable: absolutePath.optional(), pluginSources: dshPluginSources.optional() }).strict().optional(),
-  // ADR 0021: the loopback tool endpoint agents call (`notify_user`); the token file is operator-owned and 0600.
+  // Agent tools include workspace history (ADR 0029). The shared token file is operator-owned and 0600.
   // ADR 0023: `browser` says the instance gave the Harness 司门's `chrome-devtools` command; agents are then told about it.
   agentTools: z.object({ port: z.number().int().min(1024).max(65535), tokenFile: absolutePath, browser: z.boolean().optional() }).strict().optional(),
 }).strict();
@@ -25,7 +25,7 @@ export type WorkspaceRoot = Pick<Workspace, 'id' | 'label' | 'directory'>;
 export const contains = (parent: string, child: string) => { const path = relative(parent, child); return path !== '..' && !path.startsWith('../') && !isAbsolute(path); };
 
 export type AgentToolsSettings = { port: number; token: string; browser?: boolean };
-/** The token grants only the agent tool. Same file rules as other operator secrets: regular, private, owned by this account. */
+/** The shared credential grants workbench tools, never administrator login. Same file rules as other operator secrets: regular, private, owned by this account. */
 async function readToolToken(path: string): Promise<string> {
   const info = await lstat(path);
   if (!info.isFile() || info.isSymbolicLink() || (info.mode & 0o077) || (process.getuid && info.uid !== process.getuid()) || info.size < 24 || info.size > 1024) throw new Error('unsafe_agent_tool_token');

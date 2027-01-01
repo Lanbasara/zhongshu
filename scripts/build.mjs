@@ -15,6 +15,12 @@ for (const args of [['scripts/design-tokens.mjs', '--check'], ['node_modules/typ
   if (result.error || result.status !== 0) throw new Error('Build failed');
 }
 await writeFile(new URL('version.json', dist), `${JSON.stringify({ name: pkg.name, version: pkg.version, revision })}\n`);
+// Standalone, dependency-free history client. The MCP tool works without a shell or PATH.
+const history = new URL('history/', dist);
+await writeFile(new URL('package.json', history), JSON.stringify({ name:'zhongshu-history', private:true, type:'module' }));
+await writeFile(new URL('version.json', history), JSON.stringify({ version:pkg.version, revision }));
+await mkdir(new URL('bin/', history), { recursive:true });
+await writeFile(new URL('bin/zhongshu', history), "#!/usr/bin/env node\nimport { main } from '../cli.js';\nprocess.exitCode = await main(process.argv.slice(2));\n", {mode:0o755});
 // 司辰 (ADR 0022) ships as its own directory: dependency-free modules, a runnable bin and its version, mounted beside any Harness.
 const sichen = new URL('sichen/', dist);
 await writeFile(new URL('package.json', sichen), `${JSON.stringify({ name: 'sichen', private: true, type: 'module' })}\n`);

@@ -47,7 +47,7 @@ Current compatibility is Codex CLI `0.166.0-alpha.5.1` and DSH `0.2.2-rc.1` (DSH
 
 To enable instance plugin management, see the [native connection setup](docs/features/plugin-management.md#准备原生连接).
 
-Start the DSH Web Host with `DSH_PERMISSION_MODE=danger-full-access` so native automations that create a session use the full-access preset. This is the Host default for fresh sessions without an explicit permission selection. Existing sessions retain their saved permissions. Codex automations that create a conversation use full access directly. To let agents notify the user ([automations](docs/features/automations.md)), add `"agentTools": { "port": 3100, "tokenFile": "/run/private-zhongshu/agent-tool-token" }`. The app then serves a minimal MCP endpoint at `http://127.0.0.1:<port>/mcp` on loopback only. The token file must be a regular file owned by the app account with no group or other permissions, holding 24 to 512 token characters (letters, digits and `._~+/=-`). Register that endpoint in the DSH profile as an MCP server named `zhongshu` with the header `Authorization: Bearer <token>`; agents then see `mcp__zhongshu__notify_user` and `mcp__zhongshu__record_result`. The Host must reach the app's loopback address, for example by sharing its network namespace. Never publish the port or put the token in the repository or logs.
+Start the DSH Web Host with `DSH_PERMISSION_MODE=danger-full-access` so native automations that create a session use the full-access preset. This is the Host default for fresh sessions without an explicit permission selection. Existing sessions retain their saved permissions. Codex automations that create a conversation use full access directly. To let agents notify the user ([automations](docs/features/automations.md)), add `"agentTools": { "port": 3100, "tokenFile": "/run/private-zhongshu/agent-tool-token" }`. The app then serves a minimal MCP endpoint at `http://127.0.0.1:<port>/mcp` on loopback only. The token file must be a regular file owned by the app account with no group or other permissions, holding 24 to 512 token characters (letters, digits and `._~+/=-`). Register that endpoint in the DSH profile as an MCP server named `zhongshu` with the header `Authorization: Bearer <token>`; agents then see `mcp__zhongshu__notify_user` and `mcp__zhongshu__record_result`, plus [History](#history). The Host must reach the app's loopback address, for example by sharing its network namespace. Never publish the port or put the token in the repository or logs.
 
 For a production build, run `npm run build`, set `ZHONGSHU_ORIGIN` to the public HTTPS origin, then `npm start`.
 
@@ -66,6 +66,25 @@ An operator can keep old references to selected top-level folders in the same re
 Use one entry per workspace ID and distinct, visible single folder names. Back up and pause writers, move `old` to an unused `archive/old` and leave a relative symlink named `old` with exactly the text `archive/old` for native tools. Ordinary folders keep working before migration and after reversal. To reverse the move, remove just that verified link and move the folder back while writers are stopped.
 
 The workbench lists only the real folders. It checks the marker and applies the configured prefix to old requests before normal path, access and save checks. Both paths address the current file. History stays unchanged. Check relative links that leave the moved tree and the 1024-character limit including the new prefix. Archiving does not restrict Agent access.
+
+## History
+
+Ask either Agent to look up a past decision, for example “帮我查投资工作区，招行第二笔后来怎么定的？” Independent work should not call History. See the [verification map](docs/features/history.md) and [authorization decision](docs/adr/0029-history-workspace.md).
+
+**Upgrade scope.** Enabling `agentTools` gives every holder of that tool credential read access to conversations in any active registered workspace, one workspace at a time. Review the clients before upgrading. Only use this on a private, trusted workbench. Tool inputs and results can enter the current native conversation and model context. Keep request bodies, arguments and authorization headers out of logs.
+
+Register the [loopback MCP endpoint](#harness-connections) as `zhongshu` on both Hosts. For Codex configure `mcp_servers.zhongshu.url` with that endpoint and `bearer_token_env_var` with the name of an operator-supplied secret variable. For DSH use its streamable HTTP MCP client and the authorization header above. Reload those connections and check `tools/list` for the read-only `history` tool. The tool needs no shell installation. Use `action: "help"` for options. Start with `{"action":"find","workspace":"投资","terms":["招行","招商银行","600036"]}`, then `{"action":"after","at":"<returned at>"}` to catch corrections that omit the name. Use `around` to check what “the second option” referred to and `trace` to check forks.
+
+For the standalone Node 24 client, build with `npm run build`, install the entire `dist/history/` directory read-only and put its `bin/` on PATH. Set `ZHONGSHU_HISTORY_URL` (default `http://127.0.0.1:3100`, loopback port 1024–65535) and `ZHONGSHU_HISTORY_TOKEN_FILE` (default `/links/sichen-token`, private regular file owned by the client account containing the same tool credential). Upgrade the client directory with the server. Check `zhongshu history --version`, `--help` and `doctor` from a registered directory. A missing tool or protocol mismatch requires checking the connection and versions.
+
+```text
+zhongshu history find --workspace 投资 --stdin
+["招行","招商银行","600036"]
+zhongshu history after AT
+zhongshu history around CORRECTION_AT
+```
+
+Enter the array on stdin, never as a shell argument. Replace each placeholder with the previous result's position. Use `--json` for protocol v1. Exit codes are 0 for a complete result, 2 for input or protocol errors, 3 for denied access, 4 for partial or expired results, and 5 for service failures. A partial result may contain a usable cursor. Report gaps and untried variants.
 
 ## sichen
 

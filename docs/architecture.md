@@ -178,7 +178,7 @@ Codex 更新检查读取自加市场的上游快照，确认请求绑定具体�
 | --- | --- |
 | 接入 | [共同语义](../src/harness/types.ts) 增加可选的 `automations`。[DSH](../src/harness/dsh/automations.ts) 把原生 `schedule/*` 远程方法映射成列出、读取、投递历史、新建、修改（含暂停与恢复，带 `expectedUpdatedAt`）、删除、立即运行，以及读取任务新建的会话（目录与配置）。[连接](../src/harness/dsh/connection.ts) 把 `schedule/changed` 转为变更提示；[历史映射](../src/harness/dsh/native.ts) 把来源为 `schedule` 的用户消息标为投递。Codex 不提供 |
 | 服务 | [automations.ts](../src/server/automations.ts) 缓存任务列表（变更提示去抖、每 60 秒兜底重读）。发现新的投递时，让 Workbench 开始观察那段对话；任务在已登记工作区新建的会话，作为属于该任务的对话接入；新建“首次新开后复用”且带配置的任务时，先用 DSH adapter 按配置建好会话并接入，再建指向它的任务；“首次新开后复用”的任务第一次被列出时，记下它预留的会话；完整列表里不再有的任务，它的对话转为普通对话。Workbench 对不是自己发起的运行记下 `state.latest`，用于运行中、未读与推送，不改动自己消息的核对依据；[push-triggers.ts](../src/server/push-triggers.ts) 不推送这类运行的完成。时间轴由 [workspace-documents.ts](../src/server/workspace-documents.ts) 读取每个工作区的 `.zhongshu/timeline.jsonl`（不跟随符号链接，10 MiB 上限；接近 8 MiB 时追加前压缩被取代的旧行），逐行校验；服务按文件身份缓存解析结果，并只返回页面请求的日期窗口 |
-| 叫用户 | [agent-tools.ts](../src/server/agent-tools.ts) 在 `127.0.0.1` 的独立端口提供最小 MCP（`initialize`、`tools/list`、`tools/call`），有 `notify_user` 和 `record_result` 两个工具，Bearer 令牌比对、拒绝带 `Origin` 的请求。[agent-notifications.ts](../src/server/agent-notifications.ts) 保存通知（有频率上限），从 Workbench 观察到的工具记录（运行中的实时条目，以及变化了的最新历史页）认出所在对话与条目后推送；20 秒内认不出，就推送到日程 |
+| 叫用户 | [agent-tools.ts](../src/server/agent-tools.ts) 在 `127.0.0.1` 的独立端口提供最小 MCP（`initialize`、`tools/list`、`tools/call`），提供 `notify_user`、`record_result` 和 [history](#服务端历史查证)，Bearer 令牌比对、拒绝带 `Origin` 的请求。[agent-notifications.ts](../src/server/agent-notifications.ts) 保存通知（有频率上限），从 Workbench 观察到的工具记录（运行中的实时条目，以及变化了的最新历史页）认出所在对话与条目后推送；20 秒内认不出，就推送到日程 |
 | 回填结论 | [agent-results.ts](../src/server/agent-results.ts) 存 `record_result` 写下的一句结论；工具记录出现在对话里时认出所在对话，[automations.ts](../src/server/automations.ts) 把它挂到那段对话里在它之前最近的一次投递上（投递视图的 `result`）。不推送，摘要不写日志（ADR 0021，2026-11-09） |
 | 司辰（时间模块） | [src/sichen/](../src/sichen/) 是独立模块（ADR 0022）：[time.ts](../src/sichen/time.ts) 把说人话的规则检查后换算成原生时间（结束日期用带 `UNTIL` 的 RRULE），并能还原、描述、算出接下来几次；网页的日程和服务端都用它。[cli.ts](../src/sichen/cli.ts) 是零依赖的 `sichen` 命令，经 [sichen-api.ts](../src/server/sichen-api.ts) 在 Agent 工具的回环端点上调用中书；协议版本见 [protocol.ts](../src/sichen/protocol.ts)。DSH 任务由原生调度，Codex 任务的触发记录由中书保存，并经原生线程接口投递（[ADR 0026](adr/0026-shared-agent-capabilities.md)） |
 | 司门（浏览器中间层） | [src/simen/](../src/simen/) 是独立模块（ADR 0023），不在中书应用里运行：[cli.ts](../src/simen/cli.ts) 是 Agent 用的 `chrome-devtools`，把官方命令行原样交给浏览器旁的 [host.ts](../src/simen/host.ts)；宿主按 [windows.ts](../src/simen/windows.ts) 分窗口、排队、收回，按 [args.ts](../src/simen/args.ts) 认页面与路径，由 [runtime.ts](../src/simen/runtime.ts) 启停 Chromium 与官方后台进程。中书只在 `agentTools.browser` 打开时于 MCP 说明里告诉 Agent |
@@ -224,14 +224,14 @@ Codex 最新页末尾有明确完成的最终答复时，适配器在内部标�
 
 ## 服务端历史查证
 
-[服务端调查](../src/server/history/index.ts)只接收内部绑定的单工作区和主体。授权回调在受信服务内提供，禁止从请求、cwd、环境变量、共享工具令牌或原生 ID 构造。实例由本次注入的登记库、操作库与两端连接决定。工作区移除、目录身份变化、绑定不唯一、删除中或未确认分叉均不能取证。UI 的移除后历史展示权限不在这里沿用。没有 Agent 调用身份或操作系统级隔离保证。
+[服务端调查](../src/server/history/index.ts)只接收内部绑定的单工作区和主体。按 [ADR 0029](adr/0029-history-workspace.md)，[工具入口](../src/server/history/tool.ts)在回环 MCP 认证通过后，以同一私人工作台为主体。名称优先，未点名可给当前绝对目录，服务端只匹配唯一有效登记，再将 ID 绑定到调查。目录仅作字符串范围选择，不按传入路径打开文件。位置和游标在内存查回原调查，显式改范围则拒绝。每实例最多同时读 4 次、每分钟 120 次数据请求、保留 32 场调查，满时关闭最久未用的空闲调查。实例由本次注入的登记库、操作库与两端连接决定。工作区移除、目录身份变化、绑定不唯一、删除中或未确认分叉均不能取证。UI 的移除后历史展示权限不在这里沿用。不区分持相同凭证的 Agent，不保证操作系统级隔离。
 
 [Codex](../src/harness/codex/evidence.ts) 读指定线程的元数据与条目页。[DSH](../src/harness/dsh/evidence.ts) 使用目标版本的被动快照与固定切点的 events。两端都在已授权单场内逐页查字面词，避免跨目录搜索和分词漏检。只取能够与已接受操作对上的可见用户正文、已完成助手文字，排除投递与工具事件。按产品分叉边比对继承前缀。只引用仍可读的原件，压缩标记不代表模型还能看见原件。遵循 [ADR 0014](adr/0014-native-history-source.md)，不写正文索引、资源、查询或响应日志。
 
 [契约](../src/server/history/contract.ts)中时间为 Unix 毫秒，消息时间来自 Codex 条目完成时间或 DSH 事件时间，未知为 null。活动窗默认含今天在内七天，默认 UTC，服务端可给固定分钟偏移，from 含、until 不含，最多 31 天。一次查一个归档组或显式 include。at 与单次翻页 cursor 限当前调查，闲置十分钟失效。调用方用完须 close。可序列化位置绑定工作区、场、原生绑定、轮与条目（DSH 为事件序号）、角色、时间和内容版本。重开一定重新授权并回源。版本使用进程内随机密钥的 HMAC-SHA-256 比对，进程更换后 source_unverifiable，不能依此承诺跨重启的书签复核。未决定长期保存正文校验值或密钥。
 
-每次调查串行使用。每次请求最多 12 场、24 次原生读取、4 MiB 回复和 3 秒。每次调查最多 12 次数据调用、48 场、120 次原生读取、24 MiB 和 30 秒。消息、父前缀与不可见事件均计入。传输层沿用原生防护，WebSocket 以完整帧计费，最后一帧可能越过读取额度，此时丢弃并报 oversize。不能限制宿主内部读盘量。紧凑 JSON 与人读文本取较大成本，单次 1600 码点和 8 KiB，累计 6000 码点和 24 KiB。目录最多考察活动排序前 100 个登记，截断会报告。原生读页补扫无法完成的场不作为无命中。关闭或过期后不能再用原游标。
+每次调查串行使用。每次请求最多 12 场、24 次原生读取、4 MiB 回复和 3 秒。每次调查最多 12 次数据调用、48 场、120 次原生读取、24 MiB 和 30 秒。消息、父前缀与不可见事件均计入。传输层沿用原生防护，WebSocket 以完整帧计费，最后一帧可能越过读取额度，此时丢弃并报 oversize。不能限制宿主内部读盘量。每页紧凑 JSON 与人读文本均限 1600 码点和 8 KiB。按实际返回的格式累计 6000 码点和 24 KiB，内部同时取两种格式时按较大值计。目录最多考察活动排序前 100 个登记，截断会报告。原生读页补扫无法完成的场不作为无命中。关闭或过期后不能再用原游标。
 
 查词每次一到六种写法，每种最多 64 码点。NFC 与小写匹配，返回每种命中在原文的首个范围。角色不明、输入经技能等改写而不能逐字核实或原件失效时保留缺口。归档父场不在范围时无法核对继承前缀，子场也会报未核实。查证只读静止的对话。续页重新取页并校验登记和内容切点，原场有变化就重查。精读默认 600 码点，最多 1200，单次从一到五条。超长原件可用同一逻辑来源和已读 span 的右端作为 start 继续。完整覆盖只针对所列范围、查询词和当前可见原件。
 
-验收入口见 [M11](features/conversation-management.md#m11-在受信服务内查证历史原话)。
+命令和工具验收见 [History](features/history.md)，服务端见 [M11](features/conversation-management.md#m11-在受信服务内查证历史原话)。

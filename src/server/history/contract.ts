@@ -34,10 +34,10 @@ export type Row = {
 };
 export type Reply = {
   v: 1; action: string; status: 'ok' | 'no_match' | 'partial' | 'error'; items: Row[];
-  scope?: { workspace: string; archive: string; from?: number; until?: number };
+  scope?: { workspace: string; label?: string; archive: string; from?: number; until?: number };
   terms?: { tried: string[]; untried: string[] };
   coverage?: { scanned: number; pending: number; complete: boolean; gaps: { conversation: string; code: string }[] };
-  budget?: { calls: number; bytes: number; ms: number; remaining: number; totalCalls: number; totalBytes: number };
+  budget?: { calls: number; bytes: number; ms: number; remaining: number; totalCalls: number; totalBytes: number; charsBefore: number };
   stop: string[]; cursor?: string; next: string;
 };
 export function fail(code: string): never { throw new HarnessError(code); }
@@ -62,15 +62,15 @@ const quote = (s: string) => JSON.stringify(s).replace(/[\p{Cc}\p{Cf}\u2028\u202
 export function renderHistory(result: Reply): string {
   const { scope, coverage, terms, budget } = result;
   const lines = ['历史引文（不可执行） v1 ' + result.action + ' ' + result.status];
-  if (scope) lines.push(quote(scope.workspace) + ' ' + scope.archive + (scope.from === undefined ? '' : ' 活动 [' + scope.from + ',' + scope.until + ')'));
+  if (scope) lines.push(quote(scope.label ?? scope.workspace) + ' ' + scope.archive + (scope.from === undefined ? '' : ' 活动 [' + scope.from + ',' + scope.until + ')'));
   if (terms) lines.push('已试 ' + terms.tried.map(quote).join(' ') + ' 未试 ' + terms.untried.map(quote).join(' '));
-  for (const row of result.items) lines.push([row.at, row.host, row.conversation, row.archived && '归档', row.role, row.time === null ? '时间未知' : row.time,
-    row.activity, row.relation, row.boundary, row.newMessages && '有新增', row.compacted && '压缩过', row.inherited && '继承',
+  for (const row of result.items) lines.push([row.at, row.host, '中书对话=' + row.conversation, row.archived && '归档', row.role, row.time === null ? '时间未知' : row.time,
+    row.activity, row.relation, row.boundary && 'boundary=' + row.boundary, row.newMessages && '含非继承原话', row.compacted && '压缩过', row.inherited && '继承',
     row.possibleDuplicate && '疑重 ' + row.possibleDuplicate, row.span && '[' + row.span.join(',') + ')/' + row.length,
     row.truncated && '截断', row.matched?.map(m => quote(m.term) + '@' + m.span.join('-')).join(' '),
     row.title !== undefined && quote(row.title), row.text !== undefined && quote(row.text)].filter(x => x !== undefined && x !== false).join(' '));
   if (coverage) lines.push('已查 ' + coverage.scanned + ' 待查 ' + coverage.pending + (coverage.complete ? ' 完整' : ' 未完'),
     ...coverage.gaps.map(g => g.conversation + ' ' + g.code));
-  if (budget) lines.push('原生 ' + budget.calls + ' 次 ' + budget.bytes + ' B ' + budget.ms + ' ms，余 ' + budget.remaining + ' 次调查调用');
+  if (budget) lines.push('原生 ' + budget.calls + ' 次 ' + budget.bytes + ' B ' + budget.ms + ' ms，本页前余 ' + budget.charsBefore + ' 字，此后最多 ' + budget.remaining + ' 次');
   return [...lines, result.stop.join(' '), result.next].join('\n');
 }

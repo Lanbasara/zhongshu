@@ -7,6 +7,7 @@
 | 用户能力 | 地图与场景 | 默认依赖 |
 | --- | --- | --- |
 | 主界面、输入交互、组件工作台与发布隔离 | [interface](interface.md)：I01–I05 | fixture、浏览器与本地构建；原生链路按关联地图 |
+| 新对话追溯原话、后续更正与分叉 | [History](history.md) H01–H03 | 两端隔离 Host、工作台工具与合成对话 |
 | 登录、刷新、退出、密码重置后失效 | [access](access.md)：A01–A05 | 真实应用、两个独立浏览器上下文 |
 | 独立草稿、首发创建、默认回退、思考深度、核对首发与对话分叉 | [conversations](conversations.md) 的 C01–C15 | fixture。C05/C08/C09 原生分支需真实 Harness，C15 覆盖 Codex 与 DSH |
 | 工作区分组、侧栏调整、搜索与跳转、重命名、归档、删除、存储预算与未读同步 | [conversation-management](conversation-management.md)：M01–M11 | fixture、真实 Harness 与手机分支 |

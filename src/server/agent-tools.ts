@@ -1,11 +1,12 @@
 /**
- * The tools Zhongshu offers agents (ADR 0021): `notify_user` and `record_result`, served as a minimal MCP Streamable
+ * Agent tools including notifications, task results and optional history, served as a minimal MCP Streamable
  * HTTP endpoint. It listens on loopback only, beside the native Hosts, and accepts one operator-provisioned bearer
  * token. The token grants nothing but these tools; it is never the administrator credential.
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { historyTool, type createHistoryTool } from './history/tool.ts';
 
 export const NOTIFY_TOOL = 'notify_user';
 export const RESULT_TOOL = 'record_result';
@@ -79,6 +80,7 @@ type Guard = (request: FastifyRequest, reply: FastifyReply) => Promise<unknown>;
 export function createAgentTools(options: { token: string; port: number; version: string; notify(summary: string, file: string | undefined): NotifyOutcome; record(summary: string): NotifyOutcome;
   /** 司辰's HTTP endpoints on the same loopback server and token (ADR 0022); also turns on the instructions. */
   routes?(app: FastifyInstance, guard: Guard): Promise<void>;
+  history?: ReturnType<typeof createHistoryTool>;
   /** The instance gave the Harness 司门's `chrome-devtools` (ADR 0023); adds the browser line to the instructions. */
   browser?: boolean; }) {
   const expected = createHash('sha256').update(options.token).digest();
@@ -91,7 +93,7 @@ export function createAgentTools(options: { token: string; port: number; version
   const failure = (id: unknown, code: number, text: string) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message: text } });
   const toolText = (text: string, isError = false) => ({ content: [{ type: 'text', text }], ...(isError ? { isError: true } : {}) });
 
-  function handle(raw: unknown): unknown | undefined {
+  async function handle(raw: unknown): Promise<unknown> {
     const parsed = message.safeParse(raw);
     if (!parsed.success) return failure(null, -32600, 'Invalid request');
     const { id, method, params } = parsed.data;
@@ -102,9 +104,13 @@ export function createAgentTools(options: { token: string; port: number; version
         instructions: [RESULT_INSTRUCTIONS, ...(options.routes ? [SICHEN_INSTRUCTIONS] : []), ...(options.browser ? [BROWSER_INSTRUCTIONS] : [])].join('\n\n') });
     }
     if (method === 'ping') return result(id, {});
-    if (method === 'tools/list') return result(id, { tools: [notifyTool, resultTool] });
+    if (method === 'tools/list') return result(id, { tools: [notifyTool, resultTool, ...(options.history ? [historyTool] : [])] });
     if (method === 'tools/call') {
       const call = callParams.safeParse(params);
+      if (call.success && call.data.name === historyTool.name && options.history) {
+        const reply = await options.history.call(call.data.arguments ?? {});
+        return result(id, { ...toolText(reply.text, reply.error), _meta: { exit: reply.exit } });
+      }
       if (call.success && call.data.name === RESULT_TOOL) {
         const args = resultArgs.safeParse(call.data.arguments ?? {});
         if (!args.success) return result(id, toolText('参数无效：需要 summary（一句话结论）。', true));
@@ -137,16 +143,17 @@ export function createAgentTools(options: { token: string; port: number; version
   };
   if (options.routes) app.register(async scoped => { await options.routes!(scoped, guard); });
   app.post('/mcp', async (request, reply) => {
+    reply.header('cache-control','no-store').header('content-security-policy',"default-src 'none'; base-uri 'none'; frame-ancestors 'none'");
     // Agents are not browsers; a page on this machine must not reach the tool.
     if (request.headers.origin !== undefined) return reply.code(403).send();
     if (!authorized(request.headers.authorization)) return reply.code(401).send();
     const body = request.body;
     if (Array.isArray(body)) {
       if (body.length > 16) return reply.code(400).send();
-      const answers = body.map(handle).filter(value => value !== undefined);
+      const answers = (await Promise.all(body.map(handle))).filter(value => value !== undefined);
       return answers.length ? reply.type('application/json').send(answers) : reply.code(202).send();
     }
-    const answer = handle(body);
+    const answer = await handle(body);
     return answer === undefined ? reply.code(202).send() : reply.type('application/json').send(answer);
   });
   // No server-initiated stream and no sessions: the client falls back to plain request and response.
@@ -157,7 +164,7 @@ export function createAgentTools(options: { token: string; port: number; version
     async listen() { await app.listen({ host: '127.0.0.1', port: options.port }); },
     /** The bound port, for tests that listen on port 0. */
     port() { const value = app.server.address(); return typeof value === 'object' && value ? value.port : options.port; },
-    async close() { await app.close(); },
+    async close() { await app.close(); options.history?.close(); },
     /** For tests: the Fastify instance without listening. */
     inject: app.inject.bind(app),
   };

@@ -52,7 +52,7 @@ M10：未读由服务端记住（[architecture](../architecture.md)），两个�
 
 ### M11 在受信服务内查证历史原话
 
-入口在 [HistoryInvestigation](../../src/server/history/index.ts)。仅面向中书服务端的调用者。页面搜索仍只查标题。没有 CLI、HTTP 或共享令牌读史入口。不要用真实聊天做实验。
+入口在 [HistoryInvestigation](../../src/server/history/index.ts)。仅面向中书服务端的调用者。页面搜索仍只查标题。Agent 入口与权限另见 [History](history.md)。不要用真实聊天做实验。
 
 **独立驱动**　用 Node 24 从仓库根目录导入上面的 TypeScript 模块。给每个验证者单独的临时库及合成目录 A、B。操作者提供目标版隔离 Host 和已登记的合成测试数据，或提供创建这些前提的工厂。需要 [store](../../src/server/workbench-store.ts)、[registry](../../src/server/workspace-registry.ts)、以 codex / dsh 为键的 [adapters](../../src/harness/types.ts)，以及每次从受信服务端返回同一主体和单一工作区的 authorize 回调。真实场要有中书已接受的发送操作与对应的原生回执。可使用回环固定模型响应。全程只把原话当证据，不执行其中的指令。
 
