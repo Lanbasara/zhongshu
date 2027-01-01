@@ -6,7 +6,7 @@ spec 是与用户讨论后确认的临时约定：它回答“接下来建什么
 
 | 切片 | 用户行为 | 状态 | 退出条件 | 证据 | 更新 |
 | --- | --- | --- | --- | --- | --- |
-| [工作区记事本](notebook.md) | 看持仓、整户和全部回看 | active | 合成持仓、恢复、隔离、双端草稿、独立验收 | 待验 | 2027-01-01 |
+| 工作区记事本与手动回看 | 看持仓、整户和全部回看 | done | 合成持仓、恢复、隔离、双端草稿、独立验收 | [PR #98](https://github.com/Lanbasara/zhongshu/pull/98) · [N01–N05](../features/notebook.md) | 2027-01-01 |
 | 工作区收藏与下一问 | 收藏完整消息或自写问题，带到独立草稿 | done | 双端复核、重启、删除、首发与独立验收 | [PR #97](https://github.com/Lanbasara/zhongshu/pull/97) · [B01–B05](../features/bookmarks.md) | 2027-01-01 |
 | 手动压缩上下文 | 用 `/compact` 在原对话发起原生压缩 | done | 两端空闲时可手动压缩，原对话可接续，自动压缩照常 | [PR #89](https://github.com/Lanbasara/zhongshu/pull/89) · [U16](../features/conversation-usability.md#u16-手动压缩上下文) | 2026-12-18 |
 | [独立新对话草稿与首发恢复](independent-conversation-drafts.md) | 同工作区可独立新建和继续草稿，首发待核对时仍可另开 | active | 独立验证旧草稿恢复、新稿首发、重复派发反例与归档删除 | [PR #74](https://github.com/Lanbasara/zhongshu/pull/74) | 2026-11-13 |
