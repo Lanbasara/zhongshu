@@ -1354,3 +1354,50 @@ for (const harness of ['codex', 'dsh'] as const) test(harness + ' nested forks r
     assert.deepEqual((await resource(output.images![0]!.id, id)).rawPayload, png);
   }
 });
+
+test('notebook commands and review counts require a live private workspace and never start a conversation', async t => {
+  const f = await fixture(t,{},true);
+  async function register(name:string) {
+    await mkdir(join(f.root,name));
+    return (await f.request('/workspaces',{method:'POST',body:{rootId:'shared',path:[name]}})).body.id as string;
+  }
+  const a = await register('a'), b = await register('b');
+  const path = (id:string) => '/workspaces/'+id+'/notebook';
+  const post = (body:unknown,id=a) => f.request(path(id),{method:'POST',body});
+  const today = '2027-01-01';
+  const counts = () => f.request('/review-counts',{method:'POST',body:{today}});
+  const list = {action:'list'};
+  for (const url of [path(a),'/review-counts']) {
+    const body = url === path(a) ? list : {today};
+    assert.equal((await f.request(url,{method:'POST',body,authenticated:false})).status,401);
+    assert.equal((await f.request(url,{method:'POST',body,headers:{'x-csrf-token':''}})).status,403);
+    assert.equal((await f.request(url+'?unexpected=1',{method:'POST',body})).status,400);
+  }
+  assert.equal((await post({action:'holdings'})).status,403);
+  assert.equal((await post({action:'holdings',through:'../../'})).status,400);
+  assert.equal((await post({action:'holdings',python:'/tmp/test'})).status,400);
+  assert.equal((await post({action:'original',ref:{date:today,base:'0'.repeat(64)}})).status,403);
+  const input = {action:'create',id:randomUUID(),target:{kind:'watch',name:'样例'},content:{text:'仅本人可见\n\n新的思路'},
+    due:'2026-12-31',checkDay:'2027-01-08'};
+  assert.equal((await post({...input,target:{kind:'portfolio'}})).status,403);
+  for (const bad of [{due:'2027-02-29'},{content:{text:' '}},{content:{text:'a'.repeat(16001)}},{target:{kind:'none',amount:1}},
+    {source:{date:today,base:'0'.repeat(64),path:'../escape'}},{workspace:b}])
+    assert.equal((await post({...input,...bad})).status,400);
+  assert.equal((await post(input)).status,200);
+  assert.equal((await post(input)).status,409);
+  assert.equal((await post({...input,id:randomUUID(),due:today})).status,200);
+  assert.match((await counts()).headers.get('Cache-Control')!,/no-store/);
+  assert.deepEqual((await counts()).body,[{workspace:a,late:1,today:1}]);
+  assert.equal((await post(list)).body.enabled,false);
+  assert.deepEqual((await post(list,b)).body.entries,[]);
+  const command = {id:input.id,version:1,action:'reschedule',due:'2027-01-04'};
+  assert.equal((await post(command,b)).status,409);
+  assert.equal((await post(command)).status,200);
+  assert.equal((await post(command)).status,409);
+  assert.deepEqual((await counts()).body,[{workspace:a,late:0,today:1}]);
+  assert.equal((await post(list)).body.entries[1].checkDay,input.checkDay);
+  assert.equal((await f.request('/workspaces/'+a+'/manage',{method:'POST',body:{action:'remove'}})).status,200);
+  assert.deepEqual((await counts()).body,[]);
+  assert.equal((await post(list)).status,403);
+  assert.deepEqual(f.store.listConversations(),[]);
+});

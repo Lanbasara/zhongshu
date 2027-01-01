@@ -44,6 +44,7 @@ function Editor({sheet}:{sheet:Extract<Sheet,{type:'edit'}>}) {
   const {note,link} = sheet;
   const [id] = useState(() => crypto.randomUUID());
   const [text,setText] = useState(note?.text ?? '');
+  const overLimit = text.length > 16_000;
   const [target,pick] = useState(sheet.target);
   const [bookmark,select] = useState<BookmarkSummary>();
   const [due,setDue] = useState(note?.due ?? '');
@@ -63,8 +64,9 @@ function Editor({sheet}:{sheet:Extract<Sheet,{type:'edit'}>}) {
   }
   return <form className="nb-form" onSubmit={e => { e.preventDefault(); submit(); }}>
     {link ? <PickBookmark value={bookmark} select={select}/> : note?.bookmark ? <strong>{note.bookmark.title}</strong>
-      : <label>留给自己的话<textarea autoFocus required rows={5} maxLength={16000} value={text} onChange={e => setText(e.target.value)}
+      : <label>留给自己的话<textarea autoFocus required rows={5} aria-invalid={overLimit} value={text} onChange={e => setText(e.target.value)}
         placeholder="下次回来想核实什么？"/></label>}
+    {overLimit && <p role="alert">笔记超过 16,000 字符，请精简后再保存。</p>}
     <label>关联到<select value={key(target)} onChange={e => pick(targets.find(t => key(t) === e.target.value)!)}>
       {targets.map(t => <option key={key(t)} value={key(t)}>{t.kind === 'watch' ? '持续关注…' : targetLabel(t)}</option>)}
     </select></label>
@@ -77,7 +79,7 @@ function Editor({sheet}:{sheet:Extract<Sheet,{type:'edit'}>}) {
     </div>
     <p className="nb-sub">到日打开中书时提示。推迟回看不改检验日。</p>
     <footer className="nb-controls"><Button variant="quiet" onClick={() => close()}>取消</Button>
-      <Button type="submit" variant="primary" disabled={busy || (target.kind === 'watch' && !target.name.trim()) ||
+      <Button type="submit" variant="primary" disabled={overLimit || busy || (target.kind === 'watch' && !target.name.trim()) ||
         (link ? !bookmark : !note?.bookmark && !text.trim())}>{note ? '保存修改' : link ? '确认关联' : '保存笔记'}</Button></footer>
   </form>;
 }
@@ -120,7 +122,7 @@ function Original({sheet}:{sheet:Extract<Sheet,{type:'file'}>}) {
 }
 
 export function Sheets() {
-  const {sheets,close,busy,save,error} = useBook();
+  const {sheets,close,busy,save,error,data} = useBook();
   const ref = useRef<HTMLDialogElement>(null);
   const sheet = sheets.at(-1)!;
   const title = sheet.type === 'edit' ? sheet.note ? '编辑记录' : sheet.link ? '关联收藏' : '写笔记'
@@ -137,7 +139,7 @@ export function Sheets() {
       <fieldset disabled={busy}>
         {sheet.type === 'edit' ? <Editor sheet={sheet}/>
           : sheet.type === 'file' ? <Original sheet={sheet}/>
-          : sheet.type === 'position' ? <Details target={sheet.target} data={sheet.data}/>
+          : sheet.type === 'position' ? <Details target={sheet.target} data={sheet.data?.through ? sheet.data : data}/>
           : sheet.type === 'entry' ? <><RecordView note={sheet.note} detail/><Research/></>
           : sheet.type === 'date' ? <Reschedule note={sheet.note}/>
           : <div className="nb-form"><p>{sheet.note.bookmark ? '解除关联和提醒，收藏仍保留。' : '将删除这条笔记和提醒。'}已带入的草稿不受影响。</p>

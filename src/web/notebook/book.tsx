@@ -52,6 +52,8 @@ export function useReviews(csrf:string,spaces:Spaces|undefined,report:Props['rep
 
 export function useNotebook(props:Props) {
   const {space,csrf,report,reload,refresh} = props;
+  const [focus,select] = useState<NoteTarget>({kind:'portfolio'});
+  useEffect(() => { select({kind:'portfolio'}); setSheets([]); setError(''); },[props.page]);
   const [entries,setEntries] = useState<Note[]>([]);
   const [enabled,setEnabled] = useState<boolean>();
   const [failed,setFailed] = useState(false);
@@ -132,7 +134,7 @@ export function useNotebook(props:Props) {
     return map;
   },[entries]);
   const upcoming = useMemo(() => reminders(entries),[entries]);
-  return {...props,call,failure,entries,enabled,failed,data,problem,index,upcoming,sheets,open,close,error,busy,save,
+  return {...props,focus,select,call,failure,entries,enabled,failed,data,problem,index,upcoming,sheets,open,close,error,busy,save,
     related:(target:NoteTarget) => byTarget.get(targetKey(target)) ?? []};
 }
 export type Book = ReturnType<typeof useNotebook>;

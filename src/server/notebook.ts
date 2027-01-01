@@ -34,6 +34,8 @@ export async function notebook(store:WorkbenchStore, registry:WorkspaceRegistry|
     return result;
   }
   if (input.action === 'holdings' || input.action === 'original') return read(input);
+  if (!enabled && input.action === 'create' && !['none','watch'].includes(input.target.kind))
+    throw new StoreError('notebook_unavailable',403);
   if (input.action === 'create' && input.source) {
     const result = await read({ref:input.source});
     if (result.result !== 'original') return result;

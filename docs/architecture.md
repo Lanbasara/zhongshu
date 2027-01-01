@@ -68,7 +68,7 @@ DSH 对话的 Agent 预设（标准或 PTC）是固定配置的一部分（[ADR 
 
 ## 工作区记事本
 
-[ADR 0029](adr/0029-workspace-notebook.md) · [N01–N05](features/notebook.md)。私有工作台的 POST /review-counts 按当前登记和浏览器日历日读计数。POST /workspaces/:id/notebook 经过登录、CSRF 和[严格命令](../src/shared/notebook.ts)，[服务](../src/server/notebook.ts)核对登记、目录身份与异步前后的登录身份。[迁移 34](../src/server/migrations.ts)按工作区保存文字或唯一收藏引用、对象、原件日期与版本、两种可选日期和跟踪状态。[写事务](../src/server/notebook-store.ts)复核记录和关联收藏的版本、存储预算。列表每页 60 条。无工作区文件写入或工具入口。
+[ADR 0030](adr/0030-workspace-notebook.md) · [N01–N05](features/notebook.md)。私有工作台的 POST /review-counts 按当前登记和浏览器日历日读计数。POST /workspaces/:id/notebook 经过登录、CSRF 和[严格命令](../src/shared/notebook.ts)，[服务](../src/server/notebook.ts)核对登记、目录身份与异步前后的登录身份。[迁移 34](../src/server/migrations.ts)按工作区保存文字或唯一收藏引用、对象、原件日期与版本、两种可选日期和跟踪状态。[写事务](../src/server/notebook-store.ts)复核记录和关联收藏的版本、存储预算。列表每页 60 条。无工作区文件写入或工具入口。
 
 由操作者按工作区启用的[读取器](../src/server/holdings.ts)使用固定解释器和插件，只运行 read，限 4 个并发、8 秒、8 MiB 管道。按快照日安全打开 512 KiB 内的原件，复核原始字节的 SHA-256。浏览器只展示合约字段和原文。记事本不会调度日程或构造正式会话。关联的原文与带入仍由[收藏](#工作区收藏)复核。
 

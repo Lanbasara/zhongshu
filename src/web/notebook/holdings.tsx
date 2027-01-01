@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Bookmark, ChevronRight, PenLine, Wallet } from 'lucide-react';
 import { cashFields, type HoldingRow, type NoteTarget, type ReadProblem, type Snapshot } from '../../shared/notebook.ts';
+import { localDate } from '../schedule-model.ts';
 import { Button } from '../ui/controls.tsx';
 import { useBook } from './book.tsx';
 import { DateLabel, Related, Research } from './entries.tsx';
@@ -32,7 +33,7 @@ function PositionRow({row,data}:{row:Position;data:Snapshot}) {
       {sale && quantity && (sale.as_of !== quantity.as_of || sale.source !== quantity.source) && <span>{stamp(sale)}</span>}</button>
     <button className="nb-stamp" onClick={() => open({type:'file',source:refOf(data),line:primary.line})}>{primary.as_of}<span>{primary.carried && '沿用 · '}{primary.source}</span></button>
     {n ? <button className="nb-snippet" onClick={() => open({type:'entry',note:n})}>
-      {n.bookmark && <Bookmark size={13}/>}<span>{caption(n)}</span>{entries.length > 1 && <small>+{entries.length-1}</small>}</button>
+      {n.bookmark && <Bookmark size={13}/>}<span><time>{localDate(new Date(n.createdAt))}</time>{caption(n)}</span>{entries.length > 1 && <small>+{entries.length-1}</small>}</button>
       : <button className="nb-jot" onClick={() => open({type:'edit',target,source:refOf(data)})}><PenLine size={13}/>记一句</button>}
     <button className="nb-go" aria-label={'查看'+targetLabel(target)} onClick={show}>{n && <DateLabel note={n} day={day}/>}<ChevronRight size={15}/></button>
   </div>;
@@ -50,27 +51,28 @@ export function Positions({data}:{data:Snapshot}) {
 }
 
 export function Past() {
-  const {call,failure,day} = useBook();
+  const {call,failure,day,reload} = useBook();
   const [through,setThrough] = useState(day);
   const [data,setData] = useState<Snapshot>();
   const [problem,setProblem] = useState<ReadProblem>();
   useEffect(() => {
     const controller = new AbortController();
     const {signal} = controller;
+    setData(undefined); setProblem(undefined);
     if (through) void call({action:'holdings',through},signal).then(result => {
       if (signal.aborted) return;
       if (result.result === 'holdings') setData(result.data);
       else setProblem(result.result === 'problem' ? result.reason : 'unavailable');
     },reason => { if (!signal.aborted) { failure(reason); setProblem('unavailable'); } });
     return () => controller.abort();
-  },[through,call,failure]);
+  },[through,call,failure,reload]);
   return <>
     <div className="nb-find"><label>查到哪一天 <input type="date" value={through} onChange={e => {
-      setData(undefined); setProblem(undefined); setThrough(e.target.value);
+      setThrough(e.target.value);
     }}/></label></div>
     <p className="nb-sub">只显示所选日期或之前最近一份快照中的证据。无法据此列出所有买过的项目。</p>
     {through && <DataLine data={data} problem={problem}/>}
-    {data && <Positions data={data}/>}
+    {data?.through === through && <Positions data={data}/>}
   </>;
 }
 
@@ -107,8 +109,7 @@ export function Mini({row,onClick}:{row:Position;onClick():void}) {
 }
 
 export function Portfolio() {
-  const {data,problem,index,go,related} = useBook();
-  const [focus,select] = useState<NoteTarget>(whole);
+  const {data,problem,index,go,related,focus,select} = useBook();
   const {accounts,funds,items} = index;
   const key = targetKey(focus);
   const current = focus.kind === 'position' ? index.positions.get(key) : undefined;

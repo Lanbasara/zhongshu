@@ -6,7 +6,7 @@ import { BookContext, useBook, useNotebook, type Props } from './book.tsx';
 import { Notes, RecordView, Research, ReviewStrip } from './entries.tsx';
 import { DataLine, Mini, Past, Portfolio, Positions } from './holdings.tsx';
 import { Sheets } from './sheets.tsx';
-import { targetKey, version } from './model.ts';
+import { refOf, targetKey, version } from './model.ts';
 import './notebook.css';
 
 function Home() {
@@ -62,8 +62,13 @@ function Reviews() {
   </div>;
 }
 
-function Page() {
-  const {space,workspaces,page,enabled,go,refresh,open,counts,error,sheets,failed} = useBook();
+export function NotebookPage() {
+  const {space,workspaces,page,enabled,go,refresh,open,counts,error,sheets,failed,focus,data} = useBook();
+  const write = (link:boolean) => {
+    if (page === 'portfolio' && enabled) open({type:'edit',target:focus,link,source:data && refOf(data)});
+    else open({type:'edit',target:{kind:'none'},link});
+  };
+  const others = counts.filter(count => count.workspace !== space.id);
   return <>
     <div className="nb-line nb-toolbar">
       {page !== 'notes' && <IconButton label="返回记事本" onClick={() => go('notes')}><ArrowLeft size={16}/></IconButton>}
@@ -75,9 +80,14 @@ function Page() {
       </select>
       <IconButton label="刷新记事本" onClick={refresh}><RefreshCw size={15}/></IconButton>
       <span className="nb-fill"/>
-      <Button size="small" variant="quiet" onClick={() => open({type:'edit',target:{kind:'none'},link:true})}><Bookmark size={14}/>关联收藏</Button>
-      <Button size="small" variant="primary" onClick={() => open({type:'edit',target:{kind:'none'}})}><PenLine size={14}/>写笔记</Button>
+      <Button size="small" variant="quiet" onClick={() => write(true)}><Bookmark size={14}/>关联收藏</Button>
+      <Button size="small" variant="primary" onClick={() => write(false)}><PenLine size={14}/>写笔记</Button>
     </div>
+    {others.length > 0 && <div className="nb-line nb-meta nb-others">
+      其他工作区待回看
+      {others.map(c => <button key={c.workspace} className="nb-text" onClick={() => go('reviews',c.workspace)}>
+        {workspaces.find(w => w.id === c.workspace)?.label} · {c.late+c.today}</button>)}
+    </div>}
     {error && !sheets.length && <p role="alert">{error}</p>}
     <div className="nb-scroll" key={page}>
       {failed ? <p role="alert">记事本暂不可用，请刷新重试。</p> : enabled === undefined ? <p className="view-status">正在读取笔记…</p>
@@ -89,5 +99,5 @@ function Page() {
 
 export function Notebook(props:Props) {
   const value = useNotebook(props);
-  return <BookContext.Provider value={value}><div className="nb nb-view"><Page/></div></BookContext.Provider>;
+  return <BookContext.Provider value={value}><div className="nb nb-view"><NotebookPage/></div></BookContext.Provider>;
 }
