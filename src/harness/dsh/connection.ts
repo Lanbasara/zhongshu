@@ -190,7 +190,11 @@ export class Connection {
       if (parsed.rpcId !== rpcId) throw new HarnessError('DSH_RESPONSE_INVALID');
       if (!parsed.result.ok) throw new NativeRejection(`DSH_NATIVE_${parsed.result.error.code}`);
       return parsed.result.value;
-    } catch (error) { if (error instanceof HarnessError) throw error; throw new HarnessError('DSH_RPC_UNAVAILABLE'); }
+    } catch (error) {
+      if (meter?.signal.aborted) throw new HarnessError('timeout');
+      if (error instanceof HarnessError) throw error;
+      throw new HarnessError('DSH_RPC_UNAVAILABLE');
+    }
     finally { clearTimeout(timer); this.requests.delete(controller); }
   }
 

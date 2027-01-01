@@ -116,7 +116,7 @@ export async function scan(budget: ScanBudget, c: Bound, visit: Visitor, ancesto
       if (!text) { collect?.(raw,{signature}); continue; }
       const fields = { v: 1 as const, workspace: c.workspaceId, conversation: c.id, binding: c.binding.id, harness: c.harnessId,
         turn: raw.runId, item: raw.id, role: raw.kind, time: raw.time, epoch };
-      const point: Point = { source: { ...fields, revision: revision(fields,signature,text) }, inherited: !!inherited,
+      const point: Point = { source: { ...fields, revision: revision(fields,c.createdAt,c.fork,signature,text) }, inherited: !!inherited,
         identity: original?.identity ?? revision(c.id,id), content: revision(text,raw.kind) };
       if (inherited) result.boundary ??= point;
       else result.newMessages = true;

@@ -9,14 +9,14 @@ const record = z.object({ type: z.literal('event'), event: eventSchema.extend({
 const events = z.object({ cursor: z.int().min(-1), hasMore: z.boolean(), records: z.array(record).max(20_000) });
 
 /** Use a passive snapshot for the identity, turn outline and cut. events alone has no cwd. */
-export async function* dshEvidence(connection: Connection, binding: Binding, meter: ReadMeter,
+export async function* dshEvidence(connection: Pick<Connection,'generation'|'call'>, binding: Binding, meter: ReadMeter,
   snapshot: () => Promise<Snapshot>): AsyncIterable<EvidencePage> {
   const head = await snapshot();
   const generation = connection.generation;
   if (head.header.parentSession || head.header.origin || head.header.cwd !== binding.cwd || head.header.id !== binding.id)
     throw new HarnessError('denied');
   const boundary = boundaryFrom(head);
-  if (boundary && boundary.openTurnStartSeq !== null) throw new HarnessError('incomplete');
+  if (!boundary || boundary.openTurnStartSeq !== null) throw new HarnessError('incomplete');
   const outline = head.projections.values.turnOutline;
   if (!outline || head.projections.asOfSeq !== head.cursor) throw new HarnessError('incompatible');
   const guarded: ReadMeter = { signal: meter.signal, received: n => meter.received(n), begin() {

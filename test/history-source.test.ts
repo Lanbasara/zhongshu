@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { HarnessError, type Binding, type EvidenceMessage, type HarnessAdapter, type HarnessId, type ReadMeter } from '../src/harness/types.ts';
+import { codexEvidence } from '../src/harness/codex/evidence.ts';
+import { dshEvidence } from '../src/harness/dsh/evidence.ts';
 import { openDatabase } from '../src/server/database.ts';
 import { productMigrations } from '../src/server/migrations.ts';
 import { createWorkbenchStore } from '../src/server/workbench-store.ts';
@@ -212,4 +214,121 @@ test('unknown roles, untried terms and explicit gaps do not produce no_match',as
   f.failures.set(a.binding,'private failure text');assert.deepEqual((await f.open().run(find)).stop,['offline']);
   f.advance(8*86400000);
   assert.equal((await f.open().run(find)).items.length,0);
+});
+
+test('pages pin the query, output is bounded, withheld terms and excessive reads remain partial',async t=>{
+  const f=fixture(t);
+  for (let i=0;i<3;i++) f.create('codex').say('甲股份'+i);
+  const h=f.open();
+  const first=await h.run({...find,limit:1});
+  first.terms!.tried.length=0;
+  const next=await h.run({action:'more',cursor:first.cursor});
+  assert.deepEqual(next.terms?.tried,find.terms);
+  assert.equal(next.items.length,1);
+  assert.notEqual(first.items[0]?.at,next.items[0]?.at);
+  assert.notEqual(first.items[0]?.conversation,next.items[0]?.conversation);
+  assert.equal((await f.open().run({action:'find',terms:['none']})).status,'no_match');
+  const adapter=f.deps.adapters.get('codex')!;
+  f.deps.adapters.delete('codex');
+  const missing=await f.open().run(find);
+  assert.equal(missing.status,'partial');assert.deepEqual(missing.terms?.untried,find.terms);
+  f.deps.adapters.set('codex',adapter);
+  const expensive=f.create('codex');
+  for (let i=0;i<52;i++) expensive.say(i?'普通话':'甲股份','assistant');
+  const limited=await f.open().run(find);
+  assert.equal(limited.status,'partial');
+  assert.equal(limited.budget!.calls,24);
+  assert.ok(limited.stop.includes('read_limit'));
+  assert.ok(limited.cursor);
+  assert.ok(Buffer.byteLength(JSON.stringify(limited))<=8192);
+  assert.ok([...renderHistory(limited)].length<=1600);
+});
+
+test('partial scans with many failures preserve gaps and resume with the same permissions',async t=>{
+  const f=fixture(t);
+  for(let i=0;i<16;i++){
+    const a=f.create('dsh');
+    f.failures.set(a.binding,'source_unverifiable');
+  }
+  const h=f.open();
+  let r=await h.run(find);const gaps=new Set<string>();
+  for (;;) {
+    assert.equal(r.status,'partial');
+    for (const gap of r.coverage!.gaps) gaps.add(gap.conversation);
+    if (!r.cursor) break;
+    r=await h.run({action:'more',cursor:r.cursor});
+  }
+  assert.equal(gaps.size,16);
+});
+
+test('large original can be reopened at a given code point and is not returned on invalidation',async t=>{
+  const f=fixture(t);const c=f.create('dsh');c.say('🧭'.repeat(16000)+'甲股份');
+  const h=f.open();const r=await h.run(find);
+  const source=h.location(r.items[0]!.at)!;
+  assert.ok(source && !JSON.stringify(source).includes('甲股份'));
+  const tail=await f.open().run({action:'reopen',source,start:15999});
+  assert.equal(tail.items[0]?.text,'🧭甲股份');
+  assert.deepEqual(tail.items[0]?.span,[15999,16003]);
+  assert.deepEqual((await f.open().run({action:'reopen',source:{...source,epoch:randomUUID()}})).stop,['source_unverifiable']);
+  const replacement=await f.open().run({action:'reopen',source:{...source,role:'assistant'}});
+  assert.deepEqual(replacement.stop,['source_changed']);
+  assert.deepEqual(replacement.items,[]);
+  h.close();
+  assert.equal(h.location(r.items[0]!.at),undefined);
+  assert.deepEqual((await h.run(find)).stop,['expired']);
+});
+
+const binding: Binding = { id:'native',cwd:'/synthetic/A',configuration:{modelId:'fixed',permissionId:'read-only'},details:{} };
+const meter: ReadMeter = { signal:new AbortController().signal, begin:()=>1000, received:()=>{} };
+
+test('Codex checks the native directory before paging, never calls global search and rejects stuck cursors',async ()=>{
+  const methods: string[]=[];
+  let cwd='/synthetic/B';
+  const rpc = {
+    connect:async()=>{},connection:1,
+    async requestConnected(method:string) {
+      methods.push(method);
+      if (method==='thread/read') return {thread:{id:'native',cwd,status:{type:'idle'},parentThreadId:null,forkedFromId:null}};
+      return {data:[{turnId:'t',item:{id:'i',type:'agentMessage',text:'ok'},completedAtMs:123}],nextCursor:'stuck'};
+    },
+  };
+  const first=codexEvidence(rpc,binding,meter)[Symbol.asyncIterator]();
+  await assert.rejects(first.next(),{code:'denied'});
+  assert.deepEqual(methods,['thread/read']);
+  cwd=binding.cwd;
+  const second=codexEvidence(rpc,binding,meter)[Symbol.asyncIterator]();
+  assert.equal((await second.next()).value.messages[0].time,123);
+  await assert.rejects(second.next(),{code:'no_progress'});
+  assert.deepEqual(methods,['thread/read','thread/read','thread/items/list','thread/items/list']);
+});
+
+test('DSH passive events pin the cut, reject holes and exclude runtime and replacement material',async()=>{
+  const event=(seq:number,type:string,data:object,surfaceOp?:string)=>({type:'event' as const,event:{seq,type,time:123,data:{...data},surfaceOp}});
+  const end=event(4,'turn/end',{turn:1});
+  const snapshot=async()=>({type:'snapshot' as const,header:{id:'native',cwd:binding.cwd},cursor:4,hasMore:true,
+    projections:{asOfSeq:4,values:{turnOutline:[{seq:0,turn:1}]}},records:[end]});
+  const content=[{type:'text',text:'fixed'}];
+  const calls: unknown[]=[];
+  let hole=false;
+  const client={generation:{},async call(endpoint:string,args?:Record<string,unknown>){
+    assert.equal(endpoint,'session/events');
+    const {throughSeq,beforeSeq}=args!.request as {throughSeq:number;beforeSeq:number};
+    calls.push([throughSeq,beforeSeq]);
+    if (beforeSeq===5) return {cursor:4,hasMore:true,records:[
+      event(2,'user/message',{source:{kind:'runtime-context'},content},'append'),
+      event(3,'assistant/message',{turn:1,message:{content}},'replace'),end]};
+    return {cursor:4,hasMore:false,records:[event(0,'turn/start',{turn:1}),
+      event(hole?0:1,'user/message',{source:{kind:'user',rpcId:randomUUID()},content},'append')]};
+  }};
+  const read=async()=>{
+    const pages=[];
+    for await(const page of dshEvidence(client,binding,meter,snapshot)) pages.push(page);
+    return pages;
+  };
+  const pages=await read();
+  assert.equal(pages[0]!.compacted,true);
+  assert.deepEqual(pages.flatMap(p=>p.messages.map(m=>m.seq)),[1]);
+  assert.deepEqual(calls,[[4,5],[4,2]]);
+  hole=true;
+  await assert.rejects(read(),{code:'no_progress'});
 });

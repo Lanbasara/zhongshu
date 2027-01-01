@@ -58,5 +58,6 @@ export class Scope {
     const now = this.get(c.id);
     if (now.archived !== c.archived || now.harnessId !== c.harnessId ||
         revision(now.binding, now.fork) !== revision(c.binding, c.fork)) fail('denied');
+    if (now.lastActivityAt !== c.lastActivityAt) fail('source_changed');
   }
 }

@@ -47,6 +47,7 @@ export function failure(error: unknown): string {
   if (/TOO_LARGE/.test(error.code)) return 'oversize';
   if (/TIMEOUT|timeout/.test(error.code)) return 'timeout';
   if (/BINDING_MISMATCH/.test(error.code)) return 'denied';
+  if (error.code === 'DSH_STREAM_REJECTED') return 'source_unverifiable';
   if (/PROTOCOL_INVALID|RESPONSE_INVALID/.test(error.code)) return 'incompatible';
   return ['denied','caller_unbound','invalid','unsupported','disabled','offline','timeout','oversize','incompatible',
     'incomplete','source_missing','source_changed','source_unverifiable','compacted_no_original','no_progress','expired','read_limit','budget']

@@ -8,7 +8,7 @@ export { renderHistory, type Location, type Reply } from './contract.ts';
 
 type Target = { c: Bound; source?: Location; cut?: string };
 type Page = Progress & {
-  q: Query; scenes: Bound[]; seen: Map<string,string>; contents: Map<string,string>; index: number; cut?: string; clipped?: boolean; matched: boolean; incomplete: boolean;
+  q: Query; scenes: Bound[]; seen: Map<string,string>; contents: Map<string,string>; index: number; cut?: string; clipped?: boolean; unavailable?: boolean; matched: boolean; incomplete: boolean;
 };
 const handle = () => randomBytes(12).toString('base64url');
 const day = 86_400_000;
@@ -18,6 +18,7 @@ const cost = (r: Reply) => {
 };
 function nextStep(r: Reply) {
   if (r.cursor) return 'more ' + r.cursor;
+  if (r.stop.includes('budget')) return '本次预算已到，保留已核实的位置';
   const item = r.items[0];
   if (!item) return '核对范围、写法和缺口';
   if (r.action === 'list' || r.action === 'trace') return 'locate ' + item.at;
@@ -33,6 +34,7 @@ export class HistoryInvestigation {
   private readonly now: () => number;
   private readonly offset: number;
   private last = performance.now();
+  private expiry?: NodeJS.Timeout;
   private busy = false;
   private closed = false;
 
@@ -41,7 +43,12 @@ export class HistoryInvestigation {
     this.now = options.now ?? Date.now;
     this.offset = options.utcOffsetMinutes ?? 0;
   }
-  close() { this.closed = true; this.targets.clear(); this.pages.clear(); }
+  close() {
+    clearTimeout(this.expiry);
+    this.closed = true;
+    this.targets.clear();
+    this.pages.clear();
+  }
   private check() {
     if (this.closed || performance.now() - this.last >= 600_000) { this.close(); fail('expired'); }
     return this.scope.workspace();
@@ -78,7 +85,8 @@ export class HistoryInvestigation {
       if (from >= until || until > now+1 || until-from > 31*day) fail('invalid');
       const rows = scope.deps.store.historyScope(workspace,from,until,scope.archive === 'include' ? undefined : scope.archive === 'only');
       const scenes = rows.slice(0,100).filter((c): c is Bound => scope.allowed(c));
-      return { ...start, q:{...q,from,until}, scenes, clipped:rows.length > 100 };
+      const unavailable = rows.some(c => !scope.deps.adapters.has(c.harnessId));
+      return { ...start, q:{...q,from,until}, scenes, clipped:rows.length > 100, unavailable };
     }
     if (q.action === 'reopen') {
       if (q.source.workspace !== workspace) fail('denied');
@@ -132,6 +140,11 @@ export class HistoryInvestigation {
       }
       this.last = performance.now();
       this.busy = false;
+      clearTimeout(this.expiry);
+      if (!this.closed && (this.targets.size || this.pages.size)) {
+        const ref = new WeakRef(this);
+        this.expiry = setTimeout(() => ref.deref()?.close(),600_000).unref();
+      }
     }
   }
   private fits(size: {chars:number;bytes:number}) {
@@ -161,14 +174,15 @@ export class HistoryInvestigation {
       r.cursor = more && available ? cursor : undefined;
       coverage.pending = scenes.length-page.index;
       const empty = !scenes.length && q.action === 'find';
-      coverage.complete = !more && !page.incomplete && !page.clipped && !empty;
+      coverage.complete = !more && !page.incomplete && !page.clipped && !empty && !page.unavailable;
       r.stop = [...new Set(coverage.gaps.map(g=>g.code))];
-      if (empty) r.stop.push('empty_scope');
+      if (page.unavailable) r.stop.push('disabled');
+      else if (empty) r.stop.push('empty_scope');
       if (page.clipped) r.stop.push('directory_limit');
       if (more) r.stop.push(available ? 'page_limit' : 'budget');
       if (page.incomplete && !r.stop.length) r.stop.push('earlier_gap');
       if (!r.stop.length) r.stop.push('end');
-      if ('terms' in q) r.terms = { tried:attempted ? q.terms : [], untried:attempted ? [] : q.terms };
+      if ('terms' in q) r.terms = { tried:attempted ? [...q.terms] : [], untried:attempted ? [] : [...q.terms] };
       r.status = !coverage.complete ? 'partial' : 'terms' in q && !page.matched ? 'no_match' : 'ok';
       r.next = nextStep(r);
     };
@@ -216,12 +230,15 @@ export class HistoryInvestigation {
         if (!append({...base,at:this.remember(c),title:title.slice(0,40).join(''),truncated:title.length>40,activity:c.lastActivityAt})) break;
         coverage.scanned++; page.index++; continue;
       }
+      // Reserve space for a failure even when previous sources used almost all of the output.
+      summarize(true);
+      if (page.index > initialIndex && cost(r).chars > 1410) break;
       const window = new Window(q,page,page.index === 0 ? anchor : undefined);
       try {
         const result = await scan(budget,c,window.visit);
         const selection = window.finish(result);
-        if (page.index === 0 && page.cut && page.cut !== result.cut) fail('source_changed');
-        if (q.action !== 'find' && q.action !== 'trace') page.cut = result.cut;
+        if (page.cut && page.cut !== result.cut) fail('source_changed');
+        page.cut = result.cut;
         attempted = true;
         coverage.scanned++;
         for (const code of result.gaps) { coverage.gaps.push({conversation:c.id,code}); page.incomplete = true; }
@@ -237,11 +254,13 @@ export class HistoryInvestigation {
           }
           if (selection.more) break;
         }
+        page.cut = undefined;
         page.index++;
       } catch (error) {
         const code = failure(error);
         if (code === 'denied' || code === 'caller_unbound') throw error;
         if (code === 'read_limit' && coverage.scanned) break;
+        page.cut = undefined;
         coverage.gaps.push({conversation:c.id,code}); page.incomplete = true; page.index++;
         if (code === 'timeout' || code === 'oversize' || code === 'read_limit') break;
       }
@@ -249,7 +268,7 @@ export class HistoryInvestigation {
     summarize(page.index < scenes.length);
     if (r.cursor) {
       const used = cost(r);
-      if (r.items.length === 0 && initialIndex === page.index || this.spent.chars+used.chars+500 > 6000 ||
+      if ((r.items.length === 0 && initialIndex === page.index) || this.spent.chars+used.chars+500 > 6000 ||
           this.spent.output+used.bytes+500 > 24*1024) {
         delete r.cursor;
         r.stop = r.stop.map(code => code === 'page_limit' ? 'budget' : code);
