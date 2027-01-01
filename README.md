@@ -90,6 +90,8 @@ The bookmark button under a message offers **留到下次** (save a pointer) and
 3. Keep `POST /history/v1` on the private agent tool listener. The CLI reads `ZHONGSHU_HISTORY_URL` (default `http://127.0.0.1:3100`). For a managed Codex profile with an operator-provided IPv6 loopback relay, use `http://[::1]:3100` and let Node honor the profile's proxy with `NODE_USE_ENV_PROXY=1`. Set `codex.workspaceToolsProfile` to the name of that profile. Only the workspace permission selects this profile. A read-only conversation may have no route to the service. Verify reachability in the intended sandbox without enabling full access. Never publish this port. Leave `CODEX_THREAD_ID` and `DSH_SESSION_ID` to the Hosts.
 4. In another conversation in that workspace, select `/recall` and ask about a distinctive earlier phrase. Inspect the actual `find` and `read` results and follow the source link. A missing grant, a closed turn or a scheduled run must not return private history.
 
+The CLI prints times with the Harness process's time zone and offset. Configure `TZ` on the Host if an explicit zone is needed. `--json` preserves UTC timestamps. A conversation's activity time is distinct from the time of an individual message.
+
 **Trust boundary.** A grant authorizes access to one workspace. The service also checks that the supplied native session belongs to a running human request in that workspace. Session variables are caller-supplied. They do not authenticate a process or prove that a person requested a lookup. Any process able to read the grant can present it. Isolate Hosts and grant files across trust boundaries. Do not mount a grant into a shared runtime with untrusted code. Only install these skills where their use is appropriate.
 
 ## sichen

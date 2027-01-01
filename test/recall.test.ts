@@ -108,6 +108,8 @@ for (const harness of ['codex', 'dsh'] as const) test(`${harness} follows anothe
   const position = match![0]!.anchor;
   assert.equal(match![0]!.laterUsers, 1);
   assert.equal(result.sources.find(s => s.id === other.id)?.messages?.[0]?.laterUsers, 0);
+  assert.match(formatResult(result), /user（用户本人）/);
+  assert.match(formatResult(result), /assistant（当时的助手）/);
   assert.ok(formatResult(result).includes(`zhongshu history read ${c.id} --after ${position} --role user`));
   const near = await f.query('read', c.id, '--around', position);
   assert.deepEqual((await f.query('read', c.id, '--around', position, '--limit', '1')).sources[0]?.messages?.map(m => m.text),
@@ -324,6 +326,10 @@ test('a real CLI process uses loopback and a separate private file, never a path
   assert.ok(!stdout.includes(f.token) && !stdout.includes(f.root));
   const list = await run(['list', '--json']);
   assert.equal(JSON.parse(list.stdout).sources[0].id, c.id);
+  const local = await run(['find', '保留'], { TZ: 'Asia/Shanghai' });
+  assert.match(local.stdout, /助手） 2027-01-15 16:00:00 GMT\+08:00/);
+  const structured = await run(['find', '保留', '--json'], { TZ: 'Asia/Shanghai' });
+  assert.equal(JSON.parse(structured.stdout).sources[0].messages[0].at, '2027-01-15T08:00:00.000Z');
   await assert.rejects(run(['list'], { CODEX_THREAD_ID: 'also-defined' }), { code: 3 });
   await assert.rejects(run(['list'], { ZHONGSHU_HISTORY_URL: 'http://example.invalid:3100/' }), { code: 3 });
   writeFileSync(file, f.ordinary);
