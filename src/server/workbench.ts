@@ -1,5 +1,8 @@
 // Layer 5 (ADR 0024): the front desk. Callers see the same Workbench as before; it assembles the desks below,
 // hands each call to the desk that owns it, composes conversation snapshots, and starts, sweeps and closes.
+import { bookmarks } from './bookmarks.ts';
+import type { BookmarkCommand } from '../shared/bookmarks.ts';
+import { StoreError } from './workbench-store.ts';
 import type { Catalog, HarnessAdapter, HarnessId, NativeItem } from '../harness/types.ts';
 import type { Workspace } from './harness-config.ts';
 import type { LiveCursor, LiveEvent, QueueCommand, QueueView, RequestAnswer, RequestAnswerView, SubagentList, WorkbenchConfiguration,
@@ -116,6 +119,16 @@ export class Workbench {
       await this.tasks.settle();
     })();
     return this.closing;
+  }
+
+  bookmarks(workspace: string, input: BookmarkCommand, session: () => string | undefined) {
+    this.tasks.assertOpen();
+    const { registry, adapters } = this.bindings;
+    if (!registry) throw new StoreError('bookmark_workspace_unavailable',403);
+    return this.tasks.task(() => bookmarks({ store:this.store, registry, adapters, authorize:() => {
+      const principal = session();
+      return principal && !this.tasks.closed ? {workspace,principal} : null;
+    } },input));
   }
 
   // Conversation view.

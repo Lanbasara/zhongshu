@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { HarnessError, type Binding, type EvidencePage, type ReadMeter } from '../types.ts';
 import { type Connection, NativeRejection } from './connection.ts';
-import { boundaryFrom, eventSchema, object, runId, textContent, turnAt, type Snapshot } from './native.ts';
+import { assistantId, boundaryFrom, eventSchema, object, runId, textContent, turnAt, type Snapshot } from './native.ts';
 
 const record = z.object({ type: z.literal('event'), event: eventSchema.extend({
   surfaceOp: z.string().max(64).optional(), time: z.number().nullable().optional(),
@@ -54,6 +54,8 @@ export async function* dshEvidence(connection: Pick<Connection,'generation'|'cal
       }
       const text = textContent(user ? data.content : object(data.message).content);
       page.messages.push({ id: String(event.seq), seq: event.seq, runId: runId(binding.id, turn), kind: user ? 'user' : 'assistant',
+        displayId: user ? 'dsh:' + binding.id + ':event:' + event.seq
+          : typeof data.step === 'number' ? assistantId(binding.id, turn, data.step) : undefined,
         operationId: user && typeof source.rpcId === 'string' ? source.rpcId : undefined, text, time: event.time ?? null });
     }
     if (result.hasMore !== (before > 0)) throw new HarnessError('no_progress');

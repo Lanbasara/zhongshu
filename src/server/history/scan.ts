@@ -6,7 +6,7 @@ import { epoch, revision, type Bound, type Scope } from './scope.ts';
 
 export type Point = { source: Location; inherited: boolean; identity: string; content: string };
 export type Scan = { cut: string; gaps: Set<string>; compacted: boolean; boundary?: Point; newMessages: boolean };
-type Visitor = (point: Point, text: string) => void;
+type Visitor = (point: Point, text: string, raw: EvidenceMessage) => void;
 type Prefix = { signature: string; point?: Point };
 
 /** One request. Only the selected window keeps text. Ancestor proofs carry identities and fingerprints. */
@@ -121,7 +121,7 @@ export async function scan(budget: ScanBudget, c: Bound, visit: Visitor, ancesto
       if (inherited) result.boundary ??= point;
       else result.newMessages = true;
       collect?.(raw,{signature,point:original ?? point});
-      visit(point,text);
+      visit(point,text,raw);
     }
   }
   budget.check();

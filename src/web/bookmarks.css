@@ -1,0 +1,25 @@
+.bookmarks { overflow-wrap:anywhere; }
+@media (min-width:760px) { dialog.bookmarks { width:min(540px,92vw); } }
+.bookmarks-toolbar,.bookmarks footer { display:flex; gap:8px; align-items:center; }
+.bookmarks-toolbar select { min-width:0; flex:1; }
+.bookmarks-toolbar button { flex:none; }
+.bookmarks footer { flex-wrap:wrap; justify-content:flex-end; margin-top:18px; }
+.bookmarks footer button:first-child { margin-right:auto; }
+.bookmarks small { display:block; font-size:var(--zs-type-caption); color:var(--zs-text-muted); line-height:1.6; }
+.bookmarks h3 { margin:16px 0 4px; font-size:var(--zs-type-section); }
+.bookmarks input,.bookmarks textarea,.bookmarks select { margin-top:5px; font:inherit; font-size:var(--zs-type-interface); font-weight:400; color:var(--zs-text); padding:7px 10px; border:1px solid var(--zs-border-strong); border-radius:var(--zs-radius-control); background:var(--zs-surface); }
+.bookmarks-toolbar select { margin:0; }
+.bookmarks textarea { display:block; width:100%; resize:vertical; line-height:1.55; }
+.bookmarks-note,.bookmarks-preview { white-space:pre-wrap; line-height:1.65; }
+.bookmarks-note { color:var(--zs-text-secondary); }
+.bookmarks-preview { max-height:38dvh; overflow:auto; margin:12px 0; padding:14px; border-radius:var(--zs-radius-item); background:var(--zs-sidebar); user-select:text; }
+.bookmarks-list { margin:12px -6px 0; max-height:min(50dvh,460px); overflow:auto; }
+.bookmarks-list button { width:100%; padding:12px 9px; display:flex; align-items:center; gap:12px; text-align:left; border-radius:var(--zs-radius-control); }
+.bookmarks-list button:hover { background:var(--zs-surface-hover); }
+.bookmarks-list button svg { flex:none; color:var(--zs-text-muted); }
+.bookmarks-list button span { flex:1; min-width:0; }
+.bookmarks-list strong { font-weight:550; color:var(--zs-text); }
+.bookmarks-list small { margin-top:3px; }
+.bookmarks-empty { display:grid; justify-items:center; gap:10px; margin:38px auto; text-align:center; font-size:var(--zs-type-control); color:var(--zs-text-muted); }
+.bookmarks-empty svg { color:var(--zs-accent); }
+.message[data-message-id]:focus-visible { outline:2px solid var(--zs-border-focus); outline-offset:3px; }

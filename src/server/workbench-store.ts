@@ -1,3 +1,4 @@
+import { createBookmarkStore } from './bookmark-store.ts';
 import { createDeletionStore, type DeletionStore } from './conversation-deletions.ts';
 import { compactResultSchema, type CompactResult } from '../shared/workbench.ts';
 import { createSubagentStore, summarizeSubagents, type SubagentStore } from './subagent-store.ts';
@@ -64,6 +65,7 @@ export function conversationCursor(conversation: Conversation, query: Conversati
 }
 type StoredQueue = Omit<QueueView, 'mode'> & { afterRunId: string | null };
 export interface WorkbenchStore {
+  bookmarks: ReturnType<typeof createBookmarkStore>;
   deletions: DeletionStore;
   subagents: SubagentStore;
   requests: RequestStore;
@@ -376,6 +378,7 @@ export function createWorkbenchStore(db: DatabaseSync, options: { now?: () => nu
     return row;
   };
   const store: WorkbenchStore = {
+    bookmarks: createBookmarkStore(db, accounting, now),
     deletions: createDeletionStore(db, event => options.onChange?.(event), now),
     subagents: createSubagentStore(db, event => options.onChange?.(event), now),
     requests: createRequestStore(db, event => options.onChange?.(event), now),

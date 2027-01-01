@@ -386,6 +386,16 @@ async function main() {
         const value = checked(binding);
         return { ...value.state, ...(target && value.ends?.[target] ? { terminalRunId: target, terminalStatus:value.ends[target] } : {}) };
       },
+      async *evidence(binding,meter) {
+        meter.begin();
+        const value = checked(binding);
+        const messages = value.items.flatMap((item,seq) => {
+          if (!item.runId || item.status !== 'completed' || (item.kind !== 'user' && item.kind !== 'assistant')) return [];
+          return [{id:item.id,runId:item.runId,kind:item.kind,text:item.text,time:null,seq,operationId:item.operationId}];
+        }).reverse();
+        meter.received(Buffer.byteLength(JSON.stringify(messages)));
+        yield {messages};
+      },
       async history(binding, cursor, limit = 100) {
         const value = checked(binding); const end = cursor === undefined ? value.items.length : z.coerce.number().int().min(0).max(value.items.length).parse(cursor);
         const start = Math.max(0, end - limit);

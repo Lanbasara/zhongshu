@@ -205,7 +205,7 @@ export type AccountEvent = { type: 'changed' } | { type: 'login'; loginId: strin
 /** Passive, newest page first. Only completed text and input identities, never tool payloads. */
 export type EvidenceMessage = {
   id: string; runId: string; kind: 'user' | 'assistant'; text: string; operationId?: string;
-  time: number | null; seq?: number;
+  time: number | null; seq?: number; displayId?: string;
 };
 export type EvidencePage = {
   messages: EvidenceMessage[]; compacted?: boolean; gap?: 'unknown_role' | 'incomplete';

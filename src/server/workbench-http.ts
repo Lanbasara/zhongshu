@@ -1,3 +1,4 @@
+import { bookmarkCommand, bookmarkReply } from '../shared/bookmarks.ts';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { ServerResponse } from 'node:http';
 import { z } from 'zod';
@@ -229,6 +230,13 @@ export function createWorkbenchHttp(workbench: Workbench, input: Partial<z.input
         const status = typeof code === 'number' && code >= 400 && code < 500 ? code : 500;
         if (status === 500) privateApp.log.error({ event: 'workbench_request_failed' });
         return reply.code(status).send({ error: status === 500 ? 'workbench_unavailable' : 'invalid_request' });
+      });
+      privateApp.post('/workspaces/:id/bookmarks', { bodyLimit: 128 * 1024 }, async (request,reply) => {
+        parse(noQuery,request.query);
+        const { id } = parse(workspaceParams,request.params);
+        const input = parse(bookmarkCommand,request.body);
+        const result = await workbench.bookmarks(id,input,() => context.auth.authenticate(context.token(request))?.id);
+        return json(reply,bookmarkReply.parse(result));
       });
       privateApp.get('/configuration', async (request, reply) => {
         parse(noQuery, request.query);
