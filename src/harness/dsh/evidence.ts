@@ -3,8 +3,11 @@ import { HarnessError, type Binding, type EvidencePage, type ReadMeter } from '.
 import { type Connection, NativeRejection } from './connection.ts';
 import { assistantId, boundaryFrom, eventSchema, object, runId, textContent, turnAt, type Snapshot } from './native.ts';
 
+// Manual compaction can emit a user/message with an explicit replacement range.
+const replacement = z.strictObject({ op:z.literal('replace'), startSeq:z.int().nonnegative(), endSeq:z.int().nonnegative() })
+  .refine(range => range.startSeq <= range.endSeq);
 const record = z.object({ type: z.literal('event'), event: eventSchema.extend({
-  surfaceOp: z.string().max(64).optional(), time: z.number().nullable().optional(),
+  surfaceOp: z.union([z.string().max(64), replacement]).optional(), time: z.number().nullable().optional(),
 }) });
 const events = z.object({ cursor: z.int().min(-1), hasMore: z.boolean(), records: z.array(record).max(20_000) });
 
@@ -39,7 +42,7 @@ export async function* dshEvidence(connection: Pick<Connection,'generation'|'cal
     const page: EvidencePage = { messages: [] };
     for (const { event } of result.records.reverse()) {
       if (event.seq !== --before) throw new HarnessError('no_progress');
-      if (event.surfaceOp === 'replace') { page.compacted = true; continue; }
+      if (event.surfaceOp === 'replace' || typeof event.surfaceOp === 'object') { page.compacted = true; continue; }
       if (event.type !== 'user/message' && event.type !== 'assistant/message') continue;
       const data = event.data;
       const user = event.type === 'user/message';

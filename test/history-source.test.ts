@@ -402,20 +402,22 @@ test('Codex checks the native directory before paging, never calls global search
 });
 
 test('DSH passive events pin the cut, reject holes and exclude runtime and replacement material',async()=>{
-  const event=(seq:number,type:string,data:object,surfaceOp?:string)=>({type:'event' as const,event:{seq,type,time:123,data:{...data},surfaceOp}});
+  const event=(seq:number,type:string,data:object,surfaceOp?:unknown)=>({type:'event' as const,event:{seq,type,time:123,data:{...data},surfaceOp}});
   const end=event(4,'turn/end',{turn:1});
   const snapshot=async()=>({type:'snapshot' as const,header:{id:'native',cwd:binding.cwd},cursor:4,hasMore:true,
     projections:{asOfSeq:4,values:{turnOutline:[{seq:0,turn:1}]}},records:[end]});
   const content=[{type:'text',text:'fixed'}];
   const calls: unknown[]=[];
   let hole=false;
+  let replacement:unknown='replace';
   const client={generation:{},async call(endpoint:string,args?:Record<string,unknown>){
     assert.equal(endpoint,'session/events');
     const {throughSeq,beforeSeq}=args!.request as {throughSeq:number;beforeSeq:number};
     calls.push([throughSeq,beforeSeq]);
     if (beforeSeq===5) return {cursor:4,hasMore:true,records:[
       event(2,'user/message',{source:{kind:'runtime-context'},content},'append'),
-      event(3,'assistant/message',{turn:1,message:{content}},'replace'),end]};
+      typeof replacement==='string' ? event(3,'assistant/message',{turn:1,message:{content}},replacement)
+        : event(3,'user/message',{source:{kind:'user',rpcId:randomUUID()},content},replacement),end]};
     return {cursor:4,hasMore:false,records:[event(0,'turn/start',{turn:1}),
       event(hole?0:1,'user/message',{source:{kind:'user',rpcId:randomUUID()},content},'append')]};
   }};
@@ -428,6 +430,15 @@ test('DSH passive events pin the cut, reject holes and exclude runtime and repla
   assert.equal(pages[0]!.compacted,true);
   assert.deepEqual(pages.flatMap(p=>p.messages.map(m=>m.seq)),[1]);
   assert.deepEqual(calls,[[4,5],[4,2]]);
+  replacement={op:'replace',startSeq:0,endSeq:1};
+  const compacted=await read();
+  assert.equal(compacted[0]!.compacted,true);
+  assert.deepEqual(compacted.flatMap(p=>p.messages.map(m=>m.seq)),[1]);
+  replacement={op:'replace',startSeq:2,endSeq:1};
+  await assert.rejects(read(),{name:'ZodError'});
+  replacement={op:'append',startSeq:0,endSeq:1};
+  await assert.rejects(read(),{name:'ZodError'});
+  replacement='replace';
   hole=true;
   await assert.rejects(read(),{code:'no_progress'});
 });
