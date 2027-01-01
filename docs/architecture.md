@@ -68,7 +68,7 @@ DSH 对话的 Agent 预设（标准或 PTC）是固定配置的一部分（[ADR 
 
 ## 工作区收藏
 
-[ADR 0030](adr/0030-workspace-bookmarks.md) · [B01–B05](features/bookmarks.md)。[私有工作台](../src/server/workbench-http.ts) 的 POST /workspaces/:id/bookmarks 在已登录及 CSRF 检查后，按[严格命令](../src/shared/bookmarks.ts)进入 Workbench。每个读写操作都校验当前登记和目录，异步原生读取重查会话和绑定。[服务](../src/server/bookmarks.ts)把用户问题和原件位置交给[存储](../src/server/bookmark-store.ts)，迁移 33 在对话删除事务内解除引用。列表按工作区和序号分页，正文单条按需读取。
+[ADR 0014 收藏边界](adr/0014-native-history-source.md#工作区收藏) · [B01–B05](features/bookmarks.md)。[私有工作台](../src/server/workbench-http.ts) 的 POST /workspaces/:id/bookmarks 在已登录及 CSRF 检查后，按[严格命令](../src/shared/bookmarks.ts)进入 Workbench。每个读写操作都校验当前登记和目录，异步原生读取重查会话和绑定。[服务](../src/server/bookmarks.ts)把用户问题和原件位置交给[存储](../src/server/bookmark-store.ts)，迁移 33 在对话删除事务内解除引用。列表按工作区和序号分页，正文单条按需读取。
 
 [原件复核](../src/server/history/bookmark.ts)沿用 History 的 Scope、被动扫描、时限和分叉前缀比对，显式允许归档。DSH 页面标识映射到事件序号。持久位置包含原身份和 SHA-256 校验值，不保留短句柄、进程代次或易失校验。调用者用工作区和收藏 ID、版本取得核过的文字，原生绑定留在服务端。[收藏界面](../src/web/bookmarks.tsx)的查看与带入各复核一次，带入后由独立草稿的操作身份管理首发。
 
@@ -234,7 +234,7 @@ Codex 最新页末尾有明确完成的最终答复时，适配器在内部标�
 
 [Codex](../src/harness/codex/evidence.ts) 读指定线程的元数据与条目页。[DSH](../src/harness/dsh/evidence.ts) 使用目标版本的被动快照与固定切点的 events。两端都在已授权单场内逐页查字面词，避免跨目录搜索和分词漏检。只取能够与已接受操作对上的可见用户正文、已完成助手文字，排除投递与工具事件。按产品分叉边比对继承前缀。只引用仍可读的原件，压缩标记不代表模型还能看见原件。遵循 [ADR 0014](adr/0014-native-history-source.md)，不写正文索引、资源、查询或响应日志。
 
-[契约](../src/server/history/contract.ts)中时间为 Unix 毫秒，消息时间来自 Codex 条目完成时间或 DSH 事件时间，未知为 null。活动窗默认含今天在内七天，默认 UTC，服务端可给固定分钟偏移，from 含、until 不含，最多 31 天。一次查一个归档组或显式 include。at 与单次翻页 cursor 限当前调查，闲置十分钟失效。调用方用完须 close。可序列化位置绑定工作区、场、原生绑定、轮与条目（DSH 为事件序号）、角色、时间和内容版本。重开一定重新授权并回源。版本使用进程内随机密钥的 HMAC-SHA-256 比对，进程更换后 source_unverifiable，不能依此承诺跨重启的书签复核。未决定长期保存正文校验值或密钥。
+[契约](../src/server/history/contract.ts)中时间为 Unix 毫秒，消息时间来自 Codex 条目完成时间或 DSH 事件时间，未知为 null。活动窗默认含今天在内七天，默认 UTC，服务端可给固定分钟偏移，from 含、until 不含，最多 31 天。一次查一个归档组或显式 include。at 与单次翻页 cursor 限当前调查，闲置十分钟失效。调用方用完须 close。可序列化位置绑定工作区、场、原生绑定、轮与条目（DSH 为事件序号）、角色、时间和内容版本。重开一定重新授权并回源。版本使用进程内随机密钥的 HMAC-SHA-256 比对，进程更换后 source_unverifiable，不用于跨重启收藏。持久位置另按[工作区收藏](#工作区收藏)复核。
 
 每次调查串行使用。每次请求最多 12 场、24 次原生读取、4 MiB 回复和 3 秒。每次调查最多 12 次数据调用、48 场、120 次原生读取、24 MiB 和 30 秒。消息、父前缀与不可见事件均计入。传输层沿用原生防护，WebSocket 以完整帧计费，最后一帧可能越过读取额度，此时丢弃并报 oversize。不能限制宿主内部读盘量。紧凑 JSON 与人读文本取较大成本，单次 1600 码点和 8 KiB，累计 6000 码点和 24 KiB。目录最多考察活动排序前 100 个登记，截断会报告。原生读页补扫无法完成的场不作为无命中。关闭或过期后不能再用原游标。
 

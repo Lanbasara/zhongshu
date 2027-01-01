@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { HarnessError, type Binding, type EvidenceMessage, type HarnessAdapter, type HarnessId, type ReadMeter } from '../src/harness/types.ts';
 import { codexEvidence } from '../src/harness/codex/evidence.ts';
 import { dshEvidence } from '../src/harness/dsh/evidence.ts';
-import { openDatabase } from '../src/server/database.ts';
-import { productMigrations } from '../src/server/migrations.ts';
+import { bookmarks } from '../src/server/bookmarks.ts';
+import { backupDatabase, restoreDatabase, openDatabase } from '../src/server/database.ts';
+import { afterProductRestore, productMigrations } from '../src/server/migrations.ts';
 import { createWorkbenchStore } from '../src/server/workbench-store.ts';
 import { WorkspaceRegistry } from '../src/server/workspace-registry.ts';
 import { HistoryInvestigation, renderHistory } from '../src/server/history/index.ts';
@@ -65,6 +67,104 @@ function fixture(t: TestContext) {
   }
   return {root,db,open,create,deps,store,registry,native,compacted,failures,calls,advance:(n:number)=>{now+=n;}};
 }
+
+const sha256 = (value:string) => createHash('sha256').update(value).digest('hex');
+
+for (const host of ['codex','dsh'] as const) test(host+' bookmarks survive restore and archive, compare full text and detach on deletion',async t=>{
+  const f=fixture(t);
+  const c=f.create(host);
+  c.say('首问');const answer='原先的标题\n\n'+ '甲'.repeat(5000)+'预告不算';
+  c.say(answer,'assistant');
+  const row=c.rows[1]!;
+  if(host==='dsh') row.displayId='display:assistant:1';
+  const id=randomUUID();
+  const message={conversation:c.id,turn:row.runId,item:row.displayId??row.id,role:'assistant' as const};
+  const input={action:'bookmark' as const,id,message,title:'下周继续',note:'单独说明',expected:sha256(answer)};
+  const read={action:'read' as const,id,version:1};
+  await assert.rejects(bookmarks(f.deps,{...input,expected:sha256(answer.slice(0,600))}),{code:'bookmark_source_changed'});
+  await assert.rejects(bookmarks(f.deps,{...input,message:{...message,role:'user'}}),{code:'bookmark_source_changed'});
+  const other={...f.deps,authorize:()=>({workspace:'B',principal:'server'})};
+  await assert.rejects(bookmarks(other,input),{code:'bookmark_source_unavailable'});
+  await bookmarks(f.deps,input);
+  await assert.rejects(bookmarks(f.deps,input),{code:'bookmark_changed'});
+  const personal={id:randomUUID(),title:'自己的',note:'',text:'这是独立问题'};
+  await bookmarks(f.deps,{...personal,action:'create'});
+  await bookmarks(f.deps,{...input,id:randomUUID(),expected:sha256('首问'),
+    message:{conversation:c.id,turn:c.rows[0]!.runId,item:c.rows[0]!.id,role:'user'}});
+  const stored=f.db.prepare('SELECT * FROM workbench_bookmarks WHERE id=?').get(id)!;
+  assert.equal(stored.question,null);
+  assert.doesNotMatch(String(stored.source_json),/预告|甲|epoch|revision/);
+  assert.match(JSON.parse(String(stored.source_json)).digest,/^[a-f0-9]{64}$/);
+  assert.doesNotMatch(JSON.stringify(await bookmarks(f.deps,{action:'list'})),/预告|独立问题|binding|digest/);
+  await assert.rejects(bookmarks(other,read),{code:'bookmark_changed'});
+  f.store.renameConversation(c.id,'改名');
+  f.store.setArchived(c.id,true,()=>true);
+  const original=await bookmarks(f.deps,read);
+  assert(original.result==='read' && original.source?.archived);
+  assert.equal(original.text,answer);
+  assert.equal(original.source.item,message.item);
+  const path=join(f.root,'before.sqlite');
+  await backupDatabase(f.db,path);
+  f.store.setArchived(c.id,false,()=>true);
+  f.failures.set(c.binding,'offline');
+  await assert.rejects(bookmarks(f.deps,read),{code:'bookmark_source_unavailable'});
+  f.failures.clear();
+  row.text=answer.replace('预告不算','预告也算');
+  await assert.rejects(bookmarks(f.deps,read),{code:'bookmark_source_changed'});
+  row.text=answer;row.time=123;
+  await assert.rejects(bookmarks(f.deps,read),{code:'bookmark_source_changed'});
+  row.time=null;f.compacted.add(c.binding);
+  assert.equal((await bookmarks(f.deps,read)).result,'read');
+  c.rows.pop(); f.create(host).say(answer,'assistant');
+  await assert.rejects(bookmarks(f.deps,read),{code:'bookmark_source_missing'});
+  c.rows.push(row);
+  f.store.deletions.begin(c.id);f.store.deletions.nativeDone(c.id);f.store.deletions.complete(c.id);
+  const detached=f.db.prepare('SELECT * FROM workbench_bookmarks WHERE id=?').get(id)!;
+  assert.equal(detached.source_json,null);assert.equal(detached.conversation_id,null);
+  assert.equal(detached.note,input.note);assert.equal(detached.title,input.title);
+  await assert.rejects(bookmarks(f.deps,{...read,version:2}),{code:'bookmark_source_deleted'});
+  await bookmarks(f.deps,{action:'remove',id,version:2});
+  assert.deepEqual(await bookmarks(f.deps,{...read,id:personal.id}),{result:'read',text:personal.text});
+  const restored=join(f.root,'restored');
+  await restoreDatabase(path,restored,afterProductRestore);
+  const db=openDatabase(restored,productMigrations);
+  try {
+    const deps={...f.deps,store:createWorkbenchStore(db),registry:new WorkspaceRegistry(db,f.registry.active(),[])};
+    assert.deepEqual(await bookmarks(deps,read),original);
+  } finally {db.close();}
+});
+
+test('bookmark reads recheck revocation and concurrent cancellation, and only a verified fork prefix qualifies',async t=>{
+  const f=fixture(t);const parent=f.create('codex');parent.say('完整','assistant');
+  const child=f.create('codex','A',parent);const row=child.rows[0]!;
+  const id=randomUUID();
+  const input={action:'bookmark' as const,id,title:'原话',note:'',expected:sha256(row.text),
+    message:{conversation:child.id,item:row.id,role:'assistant' as const,turn:row.runId}};
+  await bookmarks(f.deps,input);
+  const read={action:'read' as const,id,version:1};
+  parent.rows[0]!.text='改写';
+  await assert.rejects(bookmarks(f.deps,read),{code:'bookmark_source_changed'});
+  parent.rows[0]!.text='完整';
+  let enabled=true;
+  const denied=bookmarks({...f.deps,authorize:()=>enabled?f.deps.authorize():null},read);
+  enabled=false;
+  await assert.rejects(denied,{code:'bookmark_source_unavailable'});
+  const pending=bookmarks(f.deps,read);
+  await bookmarks(f.deps,{...read,action:'remove'});
+  await assert.rejects(pending,{code:'bookmark_changed'});
+});
+
+test('budget blocks new bookmarks without blocking existing reads and removal',async t=>{
+  const f=fixture(t);
+  const input={action:'create' as const,id:randomUUID(),title:'后续',note:'',text:'留给下次的问题'};
+  await bookmarks(f.deps,input);
+  const blocked={...f.deps,store:createWorkbenchStore(f.db,{storageBudget:1})};
+  await assert.rejects(bookmarks(blocked,{...input,id:randomUUID()}),{code:'storage_budget_reached'});
+  const identity={id:input.id,version:1};
+  assert.deepEqual(await bookmarks(blocked,{...identity,action:'read'}),{result:'read',text:input.text});
+  await bookmarks(blocked,{...identity,action:'remove'});
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM workbench_bookmarks').get()!.n,0);
+});
 
 const find = {action:'find',terms:['简称','甲股份','123456']};
 test('server scope, partial coverage, literal variants, user correction and passive read',async t=>{

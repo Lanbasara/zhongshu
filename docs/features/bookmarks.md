@@ -1,6 +1,6 @@
 # 工作区收藏与下一问
 
-按 [ADR 0030](../adr/0030-workspace-bookmarks.md) 保存入口。独立新稿的寿命、首发和恢复仍按 [C01–C14](conversations.md)。
+按 [ADR 0014 收藏边界](../adr/0014-native-history-source.md#工作区收藏) 保存入口。独立新稿的寿命、首发和恢复仍按 [C01–C14](conversations.md)。
 
 ## Sub-features
 

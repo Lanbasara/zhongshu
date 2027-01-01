@@ -1018,6 +1018,44 @@ test('draft defaults are authenticated, exclude unsent conversations, and expose
   assert.equal((await f.request('/draft-files?workspaceId=fixture&harnessId=codex')).status, 409);
 });
 
+test('workspace bookmarks are private, scoped, paged, versioned and detached from draft creation', async t => {
+  const f = await fixture(t, {}, true);
+  async function register(name:string) {
+    await mkdir(join(f.root,name));
+    const created=await f.request('/workspaces',{method:'POST',body:{rootId:'shared',path:[name]}});
+    return '/workspaces/'+created.body.id;
+  }
+  const a=await register('first'), b=await register('other');
+  const post=(body:unknown,base=a)=>f.request(base+'/bookmarks',{method:'POST',body});
+  const list={action:'list'};
+  assert.equal((await f.request(a+'/bookmarks',{method:'POST',authenticated:false,body:list})).status,401);
+  assert.equal((await f.request(a+'/bookmarks',{method:'POST',headers:{'x-csrf-token':''},body:list})).status,403);
+  const input={action:'create',id:randomUUID(),title:'自己写',note:'自定义',text:'跨页问题\n\n不截断'};
+  for(const bad of [{text:' '},{title:'  '},{text:'a'.repeat(16001)},{note:'b'.repeat(1001)},{source:{}},{action:'bookmark'}])
+    assert.equal((await post({...input,...bad})).status,400);
+  assert.equal((await post(input)).status,200);
+  for(let i=0;i<30;i++)assert.equal((await post({...input,id:randomUUID()})).status,200);
+  const first=await post(list);
+  assert.match(first.headers.get('Cache-Control')!,/no-store/);
+  assert.equal(first.body.entries.length,30);
+  assert.equal((await post(list,b)).body.entries.length,0);
+  const second=await post({...list,before:first.body.next});
+  assert.equal(second.body.entries.length,1);
+  assert.equal(second.body.entries[0].id,input.id);
+  const info={id:input.id,version:1};
+  for(const command of [{...info,action:'read'},{...info,action:'remove'},{...input,action:'edit',version:1}])
+    assert.equal((await post(command,b)).status,409);
+  const changed={...input,action:'edit',version:1,text:'新问题'};
+  assert.equal((await post(changed)).status,200);
+  assert.equal((await post(changed)).status,409);
+  assert.equal((await post({...info,action:'read',version:2})).body.text,changed.text);
+  assert.equal((await post({...info,action:'remove',version:2})).status,200);
+  await f.request(a+'/manage',{method:'POST',body:{action:'remove'}});
+  assert.equal((await post(list)).status,403);
+  assert.equal((await post({...input,id:randomUUID()})).status,403);
+  assert.deepEqual(f.store.listConversations(),[]);
+});
+
 test('draft files stay within a registered workspace and do not create conversations', async t => {
   const f = await fixture(t, {}, true); const folder = join(f.root, 'draft');
   await mkdir(folder); await writeFile(join(folder, 'notes.md'), 'draft');
