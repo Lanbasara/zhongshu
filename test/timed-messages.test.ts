@@ -166,6 +166,37 @@ for (const harness of ['codex','dsh'] as const) {
   });
 }
 
+for (const harness of ['codex','dsh'] as const) {
+  test(`${harness} fork shows the dates of a delivered input without inheriting pending appointments`, async t => {
+    const f = lab(t, harness);
+    f.work.changeTimedMessage(f.id, f.command);
+    const at = tomorrow - 30_000;
+    await f.tick();
+    const op = randomUUID(), childId = randomUUID();
+    const run = harness === 'dsh' ? `dsh:${session}:turn:1` : 'original-turn';
+    const childRun = harness === 'dsh' ? 'dsh:branch:turn:1' : run;
+    f.store.enqueueOperation({ id: op, conversationId: f.id, type: 'message', payload: { text: words } }, f.store.timed.due()[0]!);
+    f.store.settleOperation(op, { outcome: 'accepted', runId: run });
+    f.store.setConversationState(f.id, { state: { ...idle, runId: run } });
+    f.work.changeTimedMessage(f.id, { ...f.command, id: randomUUID(), dueAt: tomorrow + 60000 });
+    const configuration = f.store.getConversation(f.id)!.configuration;
+    f.store.createConversation({ id: childId, harnessId: harness, configuration, workspaceId: registered.id, cwd: registered.directory },
+      { sourceId: f.id, runId: run });
+    f.store.saveBinding(childId, { configuration, id: 'branch', cwd: registered.directory,
+      details: { atSeq: 10, inheritedTurn: 1, inheritedRunId: childRun } });
+    f.store.confirmFork(childId);
+    f.native.state = { ...idle, runId: childRun };
+    f.store.setConversationState(childId, { readiness: 'ready', state: f.native.state });
+    f.history.push({ kind: 'user', status: 'completed', runId: childRun, id: 'dsh:branch:event:2', operationId: op, text: words });
+    const snapshot = await f.work.open(childId);
+    assert.equal(snapshot.history.items.length, 1);
+    assert.deepEqual(snapshot.history.items[0]?.timed, { confirmedAt: at, sentAt: tomorrow });
+    assert.deepEqual(snapshot.timedMessages, []);
+    assert.equal(f.entries()[0]?.state, 'pending');
+    assert.equal(f.calls.length, 0);
+  });
+}
+
 test('a proposal read cannot authorize a later manual turn or survive the end of its caller', async t => {
   const f = lab(t);
   await f.work.start();

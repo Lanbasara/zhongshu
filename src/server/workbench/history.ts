@@ -86,6 +86,8 @@ export class History {
     const source = this.inheritedOwner(conversation, item, operation);
     if (!source?.binding || !conversation.binding) return;
     item.text = operation.payload.text;
+    const stamp = this.store.timed.stamp(operation.id);
+    if (stamp) item.timed = stamp;
     // Key the regenerable copy by the validated operation and attachment, never by an adapter-supplied item ID.
     item.images = operation.payload.images?.flatMap(image => {
       const owner = NATIVE_IMAGE_OWNER + 'input:' + operation.id + ':' + image.id;
