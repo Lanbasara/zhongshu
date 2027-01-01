@@ -1,0 +1,17 @@
+.bookmark-dialog { overflow-wrap:anywhere; }
+.bookmark-dialog h2 { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.bookmark-dialog footer { display:flex; justify-content:flex-end; flex-wrap:wrap; gap:8px; margin-top:18px; }
+.bookmark-dialog footer .bookmark-remove { margin-right:auto; }
+.bookmark-dialog label { display:block; margin:14px 0 8px; color:var(--zs-text-secondary); font-size:var(--zs-type-caption); }
+.bookmark-dialog input { display:block; width:100%; margin-top:6px; }
+.bookmark-text { max-height:36dvh; overflow:auto; white-space:pre-wrap; font-size:var(--zs-type-interface); line-height:1.65; padding:12px; background:var(--zs-surface-subtle); border:1px solid var(--zs-border); border-radius:var(--zs-radius-control); }
+.bookmark-dialog .text-button { display:inline-flex; align-items:center; gap:4px; }
+.bookmark-list button { display:flex; width:100%; justify-content:space-between; align-items:center; gap:12px; text-align:left; padding:11px 8px; border-radius:var(--zs-radius-control); }
+.bookmark-list button:hover { background:var(--zs-surface-hover); }
+.bookmark-list span { min-width:0; }
+.bookmark-list strong,.bookmark-list small { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.bookmark-list strong { font-weight:500; }
+.bookmark-list small { margin-top:4px; font-size:var(--zs-type-caption); color:var(--zs-text-muted); }
+.bookmark-list svg { color:var(--zs-text-muted); flex:none; }
+.bookmark-empty { display:flex; justify-content:center; align-items:center; gap:8px; color:var(--zs-text-muted); margin:36px auto; }
+.bookmark-error { color:var(--zs-danger); line-height:1.5; margin:12px 0; }

@@ -2,13 +2,14 @@ import { Fragment, memo, useContext, useEffect, useMemo, useRef, useState, type 
 import { Streamdown, defaultRemarkPlugins } from 'streamdown';
 import { code } from '@streamdown/code';
 import { cjk } from '@streamdown/cjk';
-import { Check, ClipboardList, Clock, Copy, FileText, GitFork, Info, Quote, X, ImageIcon } from 'lucide-react';
+import { Bookmark, Check, ClipboardList, Clock, Copy, FileText, GitFork, Info, Quote, X, ImageIcon } from 'lucide-react';
 import type { ForkPoints, TurnFileSummary, WorkbenchItem } from '../shared/workbench.ts';
 import { ChevronDown } from 'lucide-react';
 import { Menu, MenuItem } from './ui/controls.tsx';
 import type { MessageReference, ImageAttachment } from '../shared/content.ts';
 import { referenceSchema } from '../shared/content.ts';
 import { markedWorkspacePath, workspaceImages, workspaceLinks } from './markdown.ts';
+import { conversationCitation } from './navigation.ts';
 import { TurnFiles } from './patterns/turn-files.tsx';
 import { ProcessBlock, type ProcessRunState } from './patterns/process.tsx';
 import { AutomationTitles, deliveredReminders } from './automation-delivery.ts';
@@ -31,10 +32,11 @@ function imageSource(source: string) {
   try { return referenceSchema.safeParse({ type: 'file', path: decodeURIComponent(source).replace(/^\.\//, '') }).success; } catch { return false; }
 }
 /** Keep safe external links and workspace links; anything else becomes plain text. */
-const linkUrl = (url: string) => safeUrl(url) || (markedWorkspacePath(url) !== undefined ? url : '');
+const linkUrl = (url: string) => safeUrl(url) || (conversationCitation(url) || markedWorkspacePath(url) !== undefined ? url : '');
 const markdownComponents = {
   // Without a place to open it, a workspace link reads as its text.
-  a: ({ href, children }: React.ComponentProps<'a'>) => markedWorkspacePath(href ?? '') !== undefined ? <span className="message-file-name">{children}</span>
+  a: ({ href, children }: React.ComponentProps<'a'>) => conversationCitation(href ?? '') ? <a href={href}>{children}</a>
+    : markedWorkspacePath(href ?? '') !== undefined ? <span className="message-file-name">{children}</span>
     : <a href={safeUrl(href ?? '') || undefined} target="_blank" rel="noopener noreferrer">{children}</a>,
 };
 
@@ -44,7 +46,8 @@ export function MarkdownText({ text }: { text: string }) {
   return <div className="message-text"><Streamdown plugins={{ code, cjk }} remarkPlugins={plainRemarkPlugins} components={markdownComponents} skipHtml urlTransform={(url, key) => key === 'href' ? linkUrl(url) : safeUrl(url)}>{text}</Streamdown></div>;
 }
 
-export function Message({ item, conversation, onQuote, onOpenLink, forkAction }: {
+export function Message({ item, conversation, onQuote, onOpenLink, forkAction, onBookmark }: {
+  onBookmark?(item: WorkbenchItem): void;
   forkAction?: ReactNode;
   item: WorkbenchItem; conversation: string; onQuote(reference: MessageReference): void;
   /** Open a workspace file the message links to; without it such links read as text. */
@@ -77,6 +80,8 @@ export function Message({ item, conversation, onQuote, onOpenLink, forkAction }:
   const actions = item.text && item.kind !== 'notice' && <div className="message-actions">
     <button type="button" aria-label="复制消息" title={copied ? '已复制' : '复制'} onClick={() => { void navigator.clipboard.writeText(item.text).then(() => { setCopied(true); setTimeout(() => setCopied(false),1500); }).catch(() => {}); }}>{copied ? <Check size={14}/> : <Copy size={14}/>}</button>
     <button type="button" aria-label="引用所选文字" title="引用所选文字" onClick={quote}><Quote size={14}/></button>
+    {onBookmark && (item.kind === 'assistant' || item.kind === 'user') && item.status === 'completed' && !item.automation && !!item.text.trim() &&
+      <button type="button" aria-label="留到下次或带到新对话" title="留到下次或带到新对话" onClick={() => onBookmark(item)}><Bookmark size={14}/></button>}
     {forkAction}
   </div>;
   const body = <div className="message-text">{item.kind === 'assistant' ? <Streamdown plugins={{ code, cjk }} remarkPlugins={remarkPlugins} components={components} skipHtml urlTransform={(url, key) => key === 'href' ? linkUrl(url) : safeUrl(url) || (key === 'src' && imageSource(url) ? url : '')} isAnimating={item.status === 'running'}>{item.text || (item.status === 'running' ? '正在生成…' : '')}</Streamdown> : item.text}</div>;
@@ -127,7 +132,8 @@ export function ToolGroup({ items, runState, lastOfRun }: { items: WorkbenchItem
 }
 
 /** Group tools without reordering text or merging actions from separate native turns. */
-export const Transcript = memo(function Transcript({ items, conversation, onQuote, turnFiles, activeRun, activeFile, unavailableFiles, workspaceUnavailable, onOpenFile, onOpenLink, renderCollaboration, runState, onFork, forking, nextRun, points, locked, divider, onOrigin }: {
+export const Transcript = memo(function Transcript({ items, conversation, onQuote, turnFiles, activeRun, activeFile, unavailableFiles, workspaceUnavailable, onOpenFile, onOpenLink, renderCollaboration, runState, onFork, forking, nextRun, points, locked, divider, onOrigin, onBookmark }: {
+  onBookmark?(item: WorkbenchItem): void;
   onFork?(runId: string, edit?:boolean): void;
   points?:ForkPoints['points']; locked?:boolean;
   divider?: string; onOrigin?(): void;
@@ -182,7 +188,7 @@ export const Transcript = memo(function Transcript({ items, conversation, onQuot
     </>;
     const inline = last.kind === 'assistant' && !!last.text;
     return <Fragment key={group.key}>
-      {group.collaboration ? renderCollaboration!(group.collaboration) : group.tools ? <ToolGroup items={group.tools} {...(native ? { runState: native } : {})} lastOfRun={run !== undefined && lastToolGroup.get(run) === group.key}/> : <Message item={group.message!} conversation={conversation} onQuote={onQuote} forkAction={inline && forkAction} {...(onOpenLink ? { onOpenLink } : {})}/>}
+      {group.collaboration ? renderCollaboration!(group.collaboration) : group.tools ? <ToolGroup items={group.tools} {...(native ? { runState: native } : {})} lastOfRun={run !== undefined && lastToolGroup.get(run) === group.key}/> : <Message item={group.message!} conversation={conversation} onQuote={onQuote} onBookmark={onBookmark} forkAction={inline && forkAction} {...(onOpenLink ? { onOpenLink } : {})}/>}
       {!inline && forkAction && <div className="message-actions fork-actions">{forkAction}</div>}
       {summary && onOpenFile && <TurnFiles key={summary.runId} activePath={activeFile?.runId === summary.runId ? activeFile.path : undefined}
         limited={summary.limited} onOpen={(path, trigger) => onOpenFile(summary.runId, path, trigger)}

@@ -19,6 +19,9 @@ import { Observation, type Tail } from './workbench/observation.ts';
 import { historyErrorCode } from './workbench/pages.ts';
 import { Queue } from './workbench/queue.ts';
 import { Readers } from './workbench/readers.ts';
+import { Recall } from './workbench/recall.ts';
+import type { Caller, Continue, Query } from '../zhongshu/protocol.ts';
+import type { SaveBookmark } from '../shared/bookmarks.ts';
 import { Requests } from './workbench/requests.ts';
 import { Subagents } from './workbench/subagents.ts';
 import { Tasks } from './workbench/tasks.ts';
@@ -26,7 +29,7 @@ import { Transcript } from './workbench/transcript.ts';
 import { Workspaces } from './workbench/workspaces.ts';
 
 type Desks = {
-  creation: Creation; execution: Execution; queue: Queue; readers: Readers; transcript: Transcript;
+  creation: Creation; execution: Execution; queue: Queue; readers: Readers; transcript: Transcript; recall: Recall;
   subagents: Subagents; requests: Requests; workspaces: Workspaces; lifecycle: Lifecycle;
 };
 
@@ -62,6 +65,7 @@ export class Workbench {
       queue: new Queue({ ...base, observation, execution }),
       readers,
       transcript: new Transcript({ ...base, history, observation }),
+      recall: new Recall({ ...base, ledger, history }),
       subagents,
       requests: new Requests(base),
       workspaces: new Workspaces({ ...base, ledger, observation }),
@@ -71,7 +75,7 @@ export class Workbench {
     // too, sub-agents and requests follow. After a settled sync queued operations go out before the queue head.
     observation.connect(
       { recover: id => this.desks.execution.reconcile(id), prepare: conversation => this.desks.creation.prepare(conversation) },
-      [this.desks.execution, this.desks.queue, this.desks.subagents, this.desks.requests, this.desks.readers],
+      [this.desks.execution, this.desks.queue, this.desks.subagents, this.desks.requests, this.desks.readers, this.desks.recall],
     );
   }
 
@@ -148,6 +152,9 @@ export class Workbench {
       revision: this.store.version(), live: this.observation.liveCursor() };
   }
   history(id: string, cursor: string) { return this.desks.transcript.olderPage(id, cursor); }
+  saveBookmark(id: string, input: SaveBookmark) { return this.desks.transcript.saveBookmark(id, input); }
+  bookmarkText(id: string) { return this.desks.transcript.bookmarkText(id); }
+  recall(workspaceId: string, caller: Caller, input: Query | Continue) { return this.desks.recall.run(workspaceId, caller, input); }
   liveItem(id: string, itemId: string): WorkbenchItem | null { return this.observation.liveItem(id, itemId); }
   files(id: string, directory = '') { return this.desks.transcript.files(id, directory); }
   workspaceImage(id: string, itemId: string, source: string) { return this.desks.transcript.workspaceImage(id, itemId, source); }

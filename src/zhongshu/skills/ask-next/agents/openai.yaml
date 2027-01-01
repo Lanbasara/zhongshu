@@ -1,0 +1,6 @@
+interface:
+  display_name: "留到下次"
+  short_description: "把一个待核实的问题写成下次的开场白"
+  default_prompt: "请用 $ask-next 把这件事写成留到下次再问的一段话。"
+policy:
+  allow_implicit_invocation: false

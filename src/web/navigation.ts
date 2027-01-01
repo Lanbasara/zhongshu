@@ -16,6 +16,10 @@ export type Route =
 const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 /** A conversation, optionally at the turn an agent notification points to (ADR 0021). */
 const conversationEntry = new RegExp(`^#(${uuid})(?::notice:(${uuid}))?$`);
+/** Agent-written citations may point to an existing conversation, never to a command, notice or settings page. */
+export function conversationCitation(href: string): boolean {
+  return href.length === 37 && conversationEntry.test(href);
+}
 const draftEntry = new RegExp(`^#draft/(${uuid})$`);
 // A 1024-byte native identifier can occupy three times as many characters when escaped.
 const turnEntry = new RegExp(`^#(${uuid}):turn:(.{1,3072})$`);

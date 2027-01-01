@@ -1,9 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { forkLocation, parseRoute, routeHash, type Route } from '../src/web/navigation.ts';
+import { conversationCitation, forkLocation, parseRoute, routeHash, type Route } from '../src/web/navigation.ts';
 
 const id = '0f8fad5b-d9cb-469f-a165-70867728950e';
 const notice = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
+
+test('Markdown history citations only accept the exact conversation fragment', () => {
+  assert.equal(conversationCitation('#' + id), true);
+  for (const href of ['#' + id + ':notice:' + notice, '#' + id + ':turn:id', '#draft/' + id, '#settings', '#new',
+    '/#' + id, 'https://example.test/#' + id, '#' + id + '\n', 'javascript:alert(1)', '#' + id + '?x'])
+    assert.equal(conversationCitation(href), false);
+});
 
 test('every page has an address that reads back as the same page', () => {
   const routes: Route[] = [

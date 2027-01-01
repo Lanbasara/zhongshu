@@ -296,12 +296,13 @@ export function itemFrom(session: string, event: Event, live = false, inferredTu
     return { ...base, kind: 'notice', text, status: 'failed' };
   }
 }
-export function historyItems(session: string, events: Event[], activeTurn?: number, outline: TurnOutline = [], cwd?: string): NativeItem[] {
+export function historyItems(session: string, events: Event[], activeTurn?: number, outline: TurnOutline = [], cwd?: string, times?: Map<string, number>): NativeItem[] {
   const items = new Map<string, NativeItem>();
   for (const event of [...events].sort((a, b) => a.seq - b.seq)) {
     const turn = turnAt(outline, event.seq);
     const item = itemFrom(session, event, activeTurn !== undefined && (event.data.turn ?? turn) === activeTurn, turn);
     if (!item) continue;
+    if (item.kind === 'user' || item.kind === 'assistant') times?.set(item.id, event.time);
     const old = items.get(item.id);
     if (old?.tool && item.tool) {
       item.tool = { ...old.tool, ...item.tool, name: old.tool.name };

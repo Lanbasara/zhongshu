@@ -1,5 +1,6 @@
 import { createDeletionStore, type DeletionStore } from './conversation-deletions.ts';
 import { compactResultSchema, type CompactResult } from '../shared/workbench.ts';
+import { bookmarkSchema, type Bookmark } from '../shared/bookmarks.ts';
 import { createSubagentStore, summarizeSubagents, type SubagentStore } from './subagent-store.ts';
 import { createRequestStore, type RequestStore } from './request-store.ts';
 import { createHash, randomUUID } from 'node:crypto';
@@ -68,6 +69,12 @@ export interface WorkbenchStore {
   subagents: SubagentStore;
   requests: RequestStore;
   resources: ReturnType<typeof createResourceStore>;
+  bookmarks: {
+    save(source: BookmarkSource, label: string): string;
+    get(id: string): BookmarkSource;
+    list(beforeId?: string): { entries: Bookmark[]; next: string | null };
+    remove(id: string): void;
+  };
   reservePreparation(workspaceId: string, cwd: string, id: string, expectedId?: string): { preparationId: string; nativeId: string };
   completePreparation(id: string): void;
   createConversation(input: CreateConversation, fork?: Conversation['fork'], preparation?: { request?: string; plan: boolean }): { conversation: Conversation; created: boolean };
@@ -140,6 +147,8 @@ export interface WorkbenchStore {
   /** Non-archived conversations needing a look, and the uncapped unseen count; `reading` ids count as seen now. */
   attention(reading: readonly string[], limit: number): { unseen: number; conversations: { conversation: Conversation; unseen: boolean }[] };
 }
+
+type BookmarkSource = Pick<Bookmark, 'conversationId' | 'runId' | 'role'> & { itemId: string; digest: string };
 
 export class StoreError extends Error {
   readonly code: string;
@@ -378,6 +387,42 @@ export function createWorkbenchStore(db: DatabaseSync, options: { now?: () => nu
     subagents: createSubagentStore(db, event => options.onChange?.(event), now),
     requests: createRequestStore(db, event => options.onChange?.(event), now),
     resources,
+    bookmarks: {
+      save(source, label) {
+        return storage(() => {
+          const row = db.prepare(`INSERT INTO workbench_bookmarks(id,conversation_id,item_id,run_id,role,digest,label,saved_at)
+            VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(conversation_id,item_id) DO UPDATE SET
+              label=CASE WHEN excluded.label='' THEN label ELSE excluded.label END,saved_at=excluded.saved_at
+            WHERE digest=excluded.digest RETURNING id`).get(randomUUID(), source.conversationId, source.itemId,
+              source.runId ?? null, source.role, source.digest, label, now());
+          if (!row) throw new StoreError('bookmark_changed', 409);
+          return String(row.id);
+        });
+      },
+      get(id) {
+        return storage(() => {
+          const row = db.prepare('SELECT conversation_id,item_id,run_id,role,digest FROM workbench_bookmarks WHERE id=?').get(id);
+          if (!row) throw new StoreError('bookmark_missing', 404);
+          return { conversationId: String(row.conversation_id), itemId: String(row.item_id), digest: String(row.digest),
+            role: row.role === 'user' ? 'user' : 'assistant', ...(row.run_id ? { runId: String(row.run_id) } : {}) };
+        });
+      },
+      list(beforeId) {
+        return storage(() => {
+          const before = beforeId && db.prepare('SELECT saved_at FROM workbench_bookmarks WHERE id=?').get(beforeId);
+          if (beforeId && !before) throw new StoreError('bookmark_missing', 404);
+          const rows = db.prepare(`SELECT b.id,b.label,b.role,b.saved_at,b.conversation_id,b.run_id,c.title,c.workspace_id,c.archived
+            FROM workbench_bookmarks b JOIN workbench_conversations c ON c.id=b.conversation_id
+            WHERE (b.saved_at,b.id)<(?,?) ORDER BY b.saved_at DESC,b.id DESC LIMIT 51`)
+            .all(before ? before.saved_at! : Number.MAX_SAFE_INTEGER, beforeId ?? '');
+          const entries = rows.slice(0, 50).map(row => bookmarkSchema.parse({ id: row.id, label: row.label, role: row.role, savedAt: row.saved_at,
+            conversationId: row.conversation_id, ...(row.run_id ? { runId: row.run_id } : {}),
+            title: row.title, workspaceId: row.workspace_id, archived: !!row.archived }));
+          return { entries, next: rows.length > 50 ? entries.at(-1)!.id : null };
+        });
+      },
+      remove(id) { storage(() => db.prepare('DELETE FROM workbench_bookmarks WHERE id=?').run(id)); },
+    },
     reservePreparation(workspaceId, cwd, id, expectedId) {
       parse(identifier, workspaceId); parse(boundedText(4096).min(1), cwd); parse(uuid, id); if (expectedId) parse(uuid, expectedId);
       return transaction(db, () => {

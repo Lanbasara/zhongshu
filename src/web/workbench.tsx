@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { Archive, CalendarDays, FileText, FolderOpen, MoreHorizontal, PanelLeft, Pencil, RefreshCw, Search, Settings, SquarePen } from 'lucide-react';
+import { Archive, Bookmark, CalendarDays, FileText, FolderOpen, MoreHorizontal, PanelLeft, Pencil, RefreshCw, Search, Settings, SquarePen } from 'lucide-react';
+import { Bookmarks, type BookmarkTarget } from './bookmarks.tsx';
 import { Button, IconButton, Kbd, Menu, MenuItem, StatusDot, modifierKey, type StatusKind } from './ui/controls.tsx';
 import { WorkbenchFrame, useNarrow } from './patterns/workbench-frame.tsx';
 import { ConnectionStatus, SidebarAction, SidebarShell } from './patterns/sidebar.tsx';
@@ -152,6 +153,7 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
   const [draftOwner, setDraftOwner] = useState<string>();
   const [creating, setCreating] = useState<DraftPage | undefined>(() => opened.kind === 'draft' ? { id: opened.id } : undefined);
   const [continuing, setContinuing] = useState<NewDraft[]>();
+  const [bookmark, setBookmark] = useState<BookmarkTarget>();
   const [addedWorkspace,setAddedWorkspace]=useState<string>();
   const [pickingFile, setPickingFile] = useState(false);
   const [navigation, setNavigation] = useState(false);
@@ -648,6 +650,12 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
   const olderRef = useRef(older); olderRef.current = older;
   const newerLoadRef = useRef(loadNewer); newerLoadRef.current = loadNewer;
   const conversation = snapshot?.conversation;
+  const sourceId = conversation?.id, sourceTitle = conversation?.title, sourceWorkspace = conversation?.workspaceId;
+  const hold = useCallback((item: WorkbenchItem) => {
+    if (!sourceId || sourceId !== selectedRef.current || !sourceWorkspace || (item.kind !== 'user' && item.kind !== 'assistant')) return;
+    setBookmark({ conversationId: sourceId, title: sourceTitle ?? '原对话', workspaceId: sourceWorkspace,
+      message: { itemId: item.id, role: item.kind, text: item.text } });
+  }, [sourceId, sourceTitle, sourceWorkspace]);
   const planning = usePlan({ conversation: snapshot?.conversation, csrf, report, onNotice: setError, onChanged: () => { if (selected) scheduleRefresh(selected); } });
   const unresolved = snapshot?.operations.some(op => ['queued', 'dispatching', 'unknown'].includes(op.status));
   const latestMessage = snapshot?.operations.find(op => op.type === 'message' && op.status === 'accepted');
@@ -924,6 +932,7 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
     actions={<>
       <SidebarAction icon={<SquarePen size={16}/>} label="新对话" current={!!creating && !view} onClick={() => startDraft()}/>
       <SidebarAction icon={<FileText size={16}/>} label="继续草稿" onClick={() => { setNavigation(false); setContinuing(listNewDrafts()); }}/>
+      <SidebarAction icon={<Bookmark size={16}/>} label="留到下次" onClick={() => { setNavigation(false); setBookmark('list'); }}/>
       <SidebarAction icon={<Search size={16}/>} label={narrow ? '搜索对话、工作区和操作' : '搜索与跳转'} ariaLabel="搜索与跳转" shortcut={narrow ? undefined : [modifierKey, 'K']} onClick={() => { setNavigation(false); setSearching(true); }}/>
       <SidebarAction icon={<CalendarDays size={16}/>} label="日程" current={view === 'schedule'} onClick={() => openSchedule()}/>
     </>}
@@ -984,7 +993,7 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
             {!snapshot && <p role="status" className="quiet">正在核对远端状态与历史…</p>}
             {snapshot && visible.length === 0 && !snapshot.history.error && <p className="quiet conversation-start">{conversation?.readiness !== 'ready' ? '正在准备原生会话…' : snapshot.history.loaded ? '对话已准备好。说说你希望完成什么。' : '正在读取原生历史…'}</p>}
             <AutomationTitles.Provider value={automationTitles}>
-              <Transcript items={visible} conversation={selected} onQuote={quote} turnFiles={turnFiles} renderCollaboration={collaboration}
+              <Transcript items={visible} conversation={selected} onQuote={quote} turnFiles={turnFiles} renderCollaboration={collaboration} onBookmark={hold}
                 activeRun={running ? conversation?.state.runId : undefined} activeFile={readerTarget?.runId !== undefined && readerTarget.conversationId === selected ? { runId: readerTarget.runId, path: readerTarget.path } : undefined}
                 runState={transcriptRunState}
                 onFork={usable ? forks.start : undefined} divider={conversation?.fork && forkLocation(conversation.fork).divider} onOrigin={goToSource}
@@ -1053,6 +1062,21 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
     {managing && <ManageDialog conversation={managing} onForks={() => {forks.list(managing);setManaging(undefined);}} workspaceLabel={configuration?.workspaces.find(w => w.id === managing.workspaceId)?.label ?? configuration?.removedWorkspaces?.find(w => w.id === managing.workspaceId)?.label ?? '未登记工作区'}
       csrf={csrf} close={() => setManaging(undefined)} changed={message => { pushToast({ title: message }); refreshNavigation(); }} report={report}/>}
     {continuing && <ContinueDrafts drafts={continuing} workspaces={configuration?.workspaces ?? []} onClose={() => setContinuing(undefined)} onOpen={id => { setContinuing(undefined); openDraft({ id }); }}/>}
+    {bookmark && <Bookmarks target={bookmark} workspaces={configuration?.workspaces ?? []} csrf={csrf} report={report}
+      close={() => setBookmark(undefined)}
+      saved={() => { setBookmark(undefined); pushToast({ title: '已留到下次', action: { label: '查看', run: () => setBookmark('list') } }); }}
+      original={(id, turn) => {
+        setBookmark(undefined);
+        pageHistory.page(routeHash({ kind: 'conversation', id, turn }), 'push');
+        showConversation(id, turn);
+      }}
+      carry={(workspaceId, text) => {
+        const initial: NewDraft = { ...emptyNewDraft(workspaceId), text, configurationPending: true };
+        if (!saveNewDraft(initial)) return false;
+        setBookmark(undefined);
+        openDraft({ id: initial.id, initial, notice: '只带入了一条消息的文字。请核对后再发送。' });
+        return true;
+      }}/>}
     {pickingFile && selected && !workspaceRemoved && <FilePicker conversation={selected} onClose={() => setPickingFile(false)} onSelect={(reference: MessageReference) => { const next = { ...draft, text: draft.text.endsWith('@') ? draft.text.slice(0,-1) : draft.text, references: [...(draft.references ?? []), reference].slice(0,8) }; updateDraft(next); }}/ >}
     {workspaceAction && <WorkspaceManagement action={workspaceAction} roots={configuration?.workspaceRoots ?? []} csrf={csrf}
       close={() => setWorkspaceAction(undefined)} changed={id => { if(workspaceAction?.kind==='add')setAddedWorkspace(id);refreshConfiguration(); refreshNavigation(); }} report={report} />}

@@ -67,6 +67,31 @@ Use one entry per workspace ID and distinct, visible single folder names. Back u
 
 The workbench lists only the real folders. It checks the marker and applies the configured prefix to old requests before normal path, access and save checks. Both paths address the current file. History stays unchanged. Check relative links that leave the moved tree and the 1024-character limit including the new prefix. Archiving does not restrict Agent access.
 
+## On-demand conversation history
+
+The bookmark button under a message offers **留到下次** (save a pointer) and **带到新对话** (open an editable, unsent draft with that message's text). These work with the signed-in app alone. The two optional skills are explicit shortcuts. `ask-next` writes a single opening question. `recall` looks up earlier words and subsequent corrections in other conversations in the same workspace. See the [walkthrough and failure cases](docs/features/recall.md).
+
+`npm run build` produces the self-contained Node 24 directory `dist/zhongshu/`. To enable agent lookup, add a separate grant for the intended workspace under [Harness connections](#harness-connections). Leaving out `history` keeps the endpoint off.
+
+```json
+{
+  "agentTools": {
+    "port": 3100,
+    "tokenFile": "/run/private-zhongshu/agent-tool-token",
+    "history": [
+      { "workspaceId": "notes", "tokenFile": "/run/private-zhongshu/history-notes" }
+    ]
+  }
+}
+```
+
+1. Generate a fresh random secret per grant under the app account, for example `(umask 077 && set -C && openssl rand -hex 32 > /run/private-zhongshu/history-notes)`. Use a private directory. The token must differ from the notification token and every other grant. Give the intended Harness a read-only copy owned by its account with mode `0600`. Set `ZHONGSHU_HISTORY_GRANT_FILE` to its absolute path (default `/links/history-token`). Keep both files outside workspaces.
+2. Install the directory read-only and put its `bin` on the shell's `PATH`. A login shell may reset `PATH`. Check `command -v zhongshu` and `zhongshu history --help` inside each actual Agent shell. Copy or mount just the two skill folders under `$CODEX_HOME/skills/` or `$DSH_AGENTS_HOME/skills/`, preserving any other skills. Refresh the Hosts' skill catalogues.
+3. Keep `POST /history/v1` on the private agent tool listener. The CLI reads `ZHONGSHU_HISTORY_URL` (default `http://127.0.0.1:3100`). For a managed Codex profile with an operator-provided IPv6 loopback relay, use `http://[::1]:3100` and let Node honor the profile's proxy with `NODE_USE_ENV_PROXY=1`. Set `codex.workspaceToolsProfile` to the name of that profile. Only the workspace permission selects this profile. A read-only conversation may have no route to the service. Verify reachability in the intended sandbox without enabling full access. Never publish this port. Leave `CODEX_THREAD_ID` and `DSH_SESSION_ID` to the Hosts.
+4. In another conversation in that workspace, select `/recall` and ask about a distinctive earlier phrase. Inspect the actual `find` and `read` results and follow the source link. A missing grant, a closed turn or a scheduled run must not return private history.
+
+**Trust boundary.** A grant authorizes access to one workspace. The service also checks that the supplied native session belongs to a running human request in that workspace. Session variables are caller-supplied. They do not authenticate a process or prove that a person requested a lookup. Any process able to read the grant can present it. Isolate Hosts and grant files across trust boundaries. Do not mount a grant into a shared runtime with untrusted code. Only install these skills where their use is appropriate.
+
 ## sichen
 
 `sichen` is the time module's command line ([ADR 0022](docs/adr/0022-sichen-time-module.md), [feature map](docs/features/sichen.md)). `npm run build` writes it to `dist/sichen/`: dependency-free modules, `bin/sichen` and `version.json`. It needs Node 24 and nothing else.

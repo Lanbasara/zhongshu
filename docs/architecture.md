@@ -46,7 +46,7 @@ Web manifest 提供独立窗口入口，推送与安装见下方[通知与安装
 
 | 层 | 模块与它独占的内存状态 |
 | --- | --- |
-| 4 岗位 | [creation](../src/server/workbench/creation.ts)：模型目录缓存。[execution](../src/server/workbench/execution.ts)：派发中的操作。[queue](../src/server/workbench/queue.ts)：无，队列在存储中。[readers](../src/server/workbench/readers.ts)：对话阅读租约。[transcript](../src/server/workbench/transcript.ts)：无。[subagents](../src/server/workbench/subagents.ts)：子 Agent 观察租约、树的刷新、停止任务和提示合并。[requests](../src/server/workbench/requests.ts)：请求视图与回答任务。[workspaces](../src/server/workbench/workspaces.ts)：无，事实记在 gate。[lifecycle](../src/server/workbench/lifecycle.ts)：删除任务 |
+| 4 岗位 | [creation](../src/server/workbench/creation.ts)：模型目录缓存。[execution](../src/server/workbench/execution.ts)：派发中的操作。[queue](../src/server/workbench/queue.ts)：无，队列在存储中。[readers](../src/server/workbench/readers.ts)：对话阅读租约。[transcript](../src/server/workbench/transcript.ts)：无。[recall](../src/server/workbench/recall.ts) 保管当前用户请求的查阅位置、续查号与用量。[subagents](../src/server/workbench/subagents.ts)：子 Agent 观察租约、树的刷新、停止任务和提示合并。[requests](../src/server/workbench/requests.ts)：请求视图与回答任务。[workspaces](../src/server/workbench/workspaces.ts)：无，事实记在 gate。[lifecycle](../src/server/workbench/lifecycle.ts)：删除任务 |
 | 3 心脏 | [observation](../src/server/workbench/observation.ts)：每段对话的运行时（实时条目、最新页、同步、失联重试与释放），以及恢复巡检的游标。[participant](../src/server/workbench/participant.ts)：心脏与岗位之间的铃声与投票契约，无状态 |
 | 2 名单与账本 | [gate](../src/server/workbench/gate.ts)：工作区移除、保存与维护阶段，删除围栏，派发中、创建中与草稿准备中的占用；文件头写明每项由谁写入。[ledger](../src/server/workbench/ledger.ts)：无，读取持久操作。[history](../src/server/workbench/history.ts)：近期展示过的原生条目（32 MiB 上限）。[live](../src/server/workbench/live.ts)：实时帧的进程纪元、序号与订阅者 |
 | 1 绑定 | [bindings](../src/server/workbench/bindings.ts)：无，判断对话的工作区与 Harness 是否仍然成立 |
@@ -103,6 +103,14 @@ Codex 以原生 image input、DSH 以原生 image content 接图片，无需新�
 已有对话的技能目录从其绑定 Harness 读取；创建前能力见上方新建草稿边界。私有接口给浏览器显示信息和不透明 ID，草稿与操作保存已选技能的 ID 及文本位置。派发时 adapter 按原生清单核对并转换为本端输入。用量由 adapter 从原生事件或当前投影读取，Workbench 保存每段对话最近一次已确认的用量快照，通过原有变更流提示页面重取。复验见[技能引用](features/conversation-usability.md#u12-技能引用)与[对话用量](features/conversation-usability.md#u13-对话用量)。
 
 仅当已实现的变更影响本图应描述的模块职责、依赖、共享接口或数据归属时，更新受影响的条目。用户能力的入口、行为、实现定位和验收方法归对应的 [功能地图](features/README.md)。尚未实现的设计留在对应 spec 或 ADR 中。
+
+## 按需找回原话与留到下次
+
+沿用 [原生历史](adr/0014-native-history-source.md) 和 [独立草稿](adr/0027-independent-conversation-drafts.md)。[ADR 0029](adr/0029-on-demand-conversation-recall.md) 说明为何由人决定何时接续。驱动见[功能地图](features/recall.md)，安装与授权见 [README](../README.md#on-demand-conversation-history)。
+
+- [命令与技能](../src/zhongshu/) 随构建独立分发。`list` 只查中书目录，`find` 逐页匹配字面词，`read` 展开一处或查此前、后来的原话。[回环入口](../src/server/history-api.ts) 以独立凭据限定工作区。[Recall](../src/server/workbench/recall.ts) 核对原生会话、已接收的用户操作和在运行的轮次，返回前再核。不会登记阅读者、接续会话、改未读或发消息。
+- [History.words](../src/server/workbench/history.ts) 只取原生页中可确认的已完成文字。用户输入由原生条目标识关联已接收的中书操作，分叉要核来源。助手文字来自原生条目。用户时间用操作创建时间，原生侧时间由适配器按可用证据提供。查阅位置只在内存中保留页游标与校验信息。跨页重读发现位置变化会拒绝沿用。
+- 登录用户从[消息](../src/web/conversation-content.tsx)和[列表](../src/web/bookmarks.tsx)访问[私有路由](../src/server/workbench-http.ts)。[Transcript](../src/server/workbench/transcript.ts) 在保存和预览时重读原生页。[存储](../src/server/workbench-store.ts) 的 `workbench_bookmarks` 以对话、条目去重，只存位置、角色、校验摘要、用户标题和保存时间，原对话删除时级联清除。选择带入后，[工作台](../src/web/workbench.tsx) 在本标签页新建独立草稿，只复制这一条消息的文字。
 
 ## 工作区文件
 

@@ -8,6 +8,7 @@ import type { HarnessAdapter, HarnessId } from '../harness/types.ts';
 import { workspaceIdSchema, workspaceLabelSchema } from '../shared/workbench.ts';
 import { codexPluginClient } from './codex-plugin-client.ts';
 import type { PluginBackend } from './plugin-backend.ts';
+import type { HistoryGrant } from './history-api.ts';
 import { dshPlugins, dshPluginSources } from './dsh-plugins.ts';
 
 const absolutePath = z.string().min(1).max(4096).refine(isAbsolute);
@@ -18,13 +19,15 @@ const configuration = z.object({
   dsh: z.object({ launchFile: absolutePath, maintenanceExecutable: absolutePath.optional(), pluginSources: dshPluginSources.optional() }).strict().optional(),
   // ADR 0021: the loopback tool endpoint agents call (`notify_user`); the token file is operator-owned and 0600.
   // ADR 0023: `browser` says the instance gave the Harness 司门's `chrome-devtools` command; agents are then told about it.
-  agentTools: z.object({ port: z.number().int().min(1024).max(65535), tokenFile: absolutePath, browser: z.boolean().optional() }).strict().optional(),
+  agentTools: z.object({ port: z.number().int().min(1024).max(65535), tokenFile: absolutePath, browser: z.boolean().optional(),
+    history: z.array(z.object({ workspaceId: workspaceIdSchema, tokenFile: absolutePath }).strict()).max(64).optional(),
+  }).strict().optional(),
 }).strict();
 export type Workspace = { id: string; label: string; directory: string; managedWrites?: boolean; maintenance?: MaintenanceController };
 export type WorkspaceRoot = Pick<Workspace, 'id' | 'label' | 'directory'>;
 export const contains = (parent: string, child: string) => { const path = relative(parent, child); return path !== '..' && !path.startsWith('../') && !isAbsolute(path); };
 
-export type AgentToolsSettings = { port: number; token: string; browser?: boolean };
+export type AgentToolsSettings = { port: number; token: string; browser?: boolean; history?: HistoryGrant[] };
 /** The token grants only the agent tool. Same file rules as other operator secrets: regular, private, owned by this account. */
 async function readToolToken(path: string): Promise<string> {
   const info = await lstat(path);
@@ -78,6 +81,16 @@ export async function loadHarnesses(file: string | undefined, dataDirectory: str
     adapters.set('dsh', createDshAdapter(config.dsh));
     if (config.dsh.pluginSources) plugins.dsh = dshPlugins(config.dsh.launchFile, config.dsh.pluginSources);
   }
-  const agentTools = config.agentTools ? { port: config.agentTools.port, token: await readToolToken(config.agentTools.tokenFile), ...(config.agentTools.browser ? { browser: true } : {}) } : undefined;
+  const agentTools: AgentToolsSettings | undefined = config.agentTools ? { port: config.agentTools.port, token: await readToolToken(config.agentTools.tokenFile), ...(config.agentTools.browser ? { browser: true } : {}) } : undefined;
+  if (agentTools && config.agentTools?.history?.length) {
+    const used = new Set([agentTools.token]);
+    agentTools.history = [];
+    for (const grant of config.agentTools.history) {
+      const token = await readToolToken(grant.tokenFile);
+      if (used.has(token)) throw new Error('history_requires_distinct_token');
+      used.add(token);
+      agentTools.history.push({ workspaceId: grant.workspaceId, token });
+    }
+  }
   return { workspaces, workspaceRoots, adapters, plugins, ...(agentTools ? { agentTools } : {}) };
 }
