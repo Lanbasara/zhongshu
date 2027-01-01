@@ -474,6 +474,7 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
   const [targetTurn, setTargetTurn] = useState(opened.kind === 'conversation' ? opened.turn : undefined);
   const [locating, setLocating] = useState(!!targetTurn);
   const messageTarget = useRef<{id:string;text:string} | undefined>(undefined);
+  useEffect(() => { if (!selected || !locating) messageTarget.current = undefined; },[selected,locating]);
   const showConversation = useCallback((id: string, turn?: string, message?: {id:string;text:string}) => {
     messageTarget.current = message;
     cancelPaging();
@@ -685,6 +686,13 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
   const transcriptRunState = useCallback((runId: string) => (conversation ? nativeRunState(conversation.state, runId) : undefined), [conversation?.state]);
   const removedWorkspace = configuration?.removedWorkspaces?.find(workspace => workspace.id === conversation?.workspaceId);
   const workspaceRemoved = !!removedWorkspace || conversation?.error === 'workspace_removed';
+  const bookmarkWorkspace = !workspaceRemoved && conversation?.id === selected ? conversation?.workspaceId : undefined;
+  const bookmarkMessage = useCallback((item:WorkbenchItem) => {
+    if (bookmarkWorkspace && selected && item.runId && (item.kind === 'user' || item.kind === 'assistant')) {
+      setBookmarkTarget({workspace:bookmarkWorkspace,
+        message:{conversation:selected,item:item.id,turn:item.runId,role:item.kind,text:item.text}});
+    }
+  },[bookmarkWorkspace,selected]);
   const running = !!conversation?.state.runId && ['running', 'waiting'].includes(conversation.state.status);
   const queue = snapshot?.queue;
   const queueing = !!(draft.pending ? draft.pending.queued : queue?.mode && (running || queue.entries.length));
@@ -975,7 +983,13 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
             addedWorkspace={addedWorkspace} csrf={csrf} onStart={() => startDraft()} onAddWorkspace={()=>setWorkspaceAction({kind:'add'})}
             onRecovered={(id, notice) => openDraft({ id, notice }, 'replace')}
             onView={choose}
-            onCreated={(c,refused)=>{setError('');refreshList(value=>value+1);if(refused)arrivalNotice.current={id:c.id,message:failureText(refused)};adoptConversation(c.id);}} report={report}/> : <p className="view-status" role="status">正在读取工作区与配置…</p>
+            onCreated={(c,refused)=>{
+              // The user may have opened the draft list while the first send was being confirmed.
+              setContinuing(open => open?.filter(d => d.id !== creating.id));
+              setError('');refreshList(value=>value+1);
+              if(refused)arrivalNotice.current={id:c.id,message:failureText(refused)};
+              adoptConversation(c.id);
+            }} report={report}/> : <p className="view-status" role="status">正在读取工作区与配置…</p>
         : !selected ? <section className="empty-workbench">
           <h2>选择一段对话，或开始新的工作</h2>
           <p>对话按工作区列在左侧。离开页面后 Agent 仍在工作，回来接着看就行。</p>
@@ -1002,11 +1016,7 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
             {!snapshot && <p role="status" className="quiet">正在核对远端状态与历史…</p>}
             {snapshot && visible.length === 0 && !snapshot.history.error && <p className="quiet conversation-start">{conversation?.readiness !== 'ready' ? '正在准备原生会话…' : snapshot.history.loaded ? '对话已准备好。说说你希望完成什么。' : '正在读取原生历史…'}</p>}
             <AutomationTitles.Provider value={automationTitles}>
-              <Transcript {...(!workspaceRemoved && conversation && conversation.id === selected ? {onBookmark:(item:WorkbenchItem) => {
-                if (item.runId && (item.kind === 'user' || item.kind === 'assistant')) setBookmarkTarget({
-                  workspace:conversation.workspaceId, message:{conversation:conversation.id,item:item.id,turn:item.runId,role:item.kind,text:item.text},
-                });
-              }} : {})} items={visible} conversation={selected} onQuote={quote} turnFiles={turnFiles} renderCollaboration={collaboration}
+              <Transcript {...(bookmarkWorkspace ? {onBookmark:bookmarkMessage} : {})} items={visible} conversation={selected} onQuote={quote} turnFiles={turnFiles} renderCollaboration={collaboration}
                 activeRun={running ? conversation?.state.runId : undefined} activeFile={readerTarget?.runId !== undefined && readerTarget.conversationId === selected ? { runId: readerTarget.runId, path: readerTarget.path } : undefined}
                 runState={transcriptRunState}
                 onFork={usable ? forks.start : undefined} divider={conversation?.fork && forkLocation(conversation.fork).divider} onOrigin={goToSource}
@@ -1076,6 +1086,7 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
       csrf={csrf} close={() => setManaging(undefined)} changed={message => { pushToast({ title: message }); refreshNavigation(); }} report={report}/>}
     {bookmarkTarget && <Bookmarks target={bookmarkTarget} workspaces={configuration?.workspaces ?? []} csrf={csrf} report={report}
       close={() => setBookmarkTarget(undefined)}
+      saved={() => { setBookmarkTarget(undefined); pushToast({title:'已收藏，可从侧栏「收藏」找回。'}); }}
       draft={(workspace,text) => { setBookmarkTarget(undefined); startDraft(workspace,'push',text); }}
       locate={(source,text) => {
         setBookmarkTarget(undefined);

@@ -9,7 +9,7 @@ import './bookmarks.css';
 export type BookmarkTarget = { workspace: string; message?: MessageAddress & {text:string} };
 type Props = {
   target: BookmarkTarget; workspaces: WorkbenchConfiguration['workspaces']; csrf: string;
-  close(): void; report(reason: unknown): void; draft(workspace: string,text: string): void;
+  close(): void; saved(): void; report(reason: unknown): void; draft(workspace: string,text: string): void;
   locate(source: MessageAddress, text: string): void;
 };
 type Preview = Extract<BookmarkReply,{result:'read'}>;
@@ -44,7 +44,7 @@ export function Bookmarks(props: Props) {
   </dialog>;
 }
 
-function Collection({workspace,workspaces,switchWorkspace,target,csrf,close,draft,locate,report}: Props & {
+function Collection({workspace,workspaces,switchWorkspace,target,csrf,close,saved,draft,locate,report}: Props & {
   workspace: Props['workspaces'][number]; switchWorkspace(id:string):void;
 }) {
   const [view,setView] = useState<View>(target.message ? 'create' : 'list');
@@ -125,12 +125,13 @@ function Collection({workspace,workspaces,switchWorkspace,target,csrf,close,draf
     if (entry) run({action:'edit',...identity(),...labels,...(native ? {} : {text})},() => list());
     else if (original) {
       const {text:body,...message} = original;
-      run(async () => ({action:'bookmark',id,...labels,message,expected:await digest(body)}),close);
+      run(async () => ({action:'bookmark',id,...labels,message,expected:await digest(body)}),saved);
     } else run({action:'create',id,...labels,text},() => list());
   }
 
   const source = preview?.source;
   const long = preview && preview.text.length > 16_000;
+  const overLimit = !native && text.length > 16_000;
   return <fieldset disabled={busy} aria-busy={busy}>
     {view === 'list' ? <>
       <div className="bookmarks-toolbar">
@@ -158,12 +159,13 @@ function Collection({workspace,workspaces,switchWorkspace,target,csrf,close,draf
       {view === 'create' || view === 'edit' ? <form onSubmit={event => {event.preventDefault();save();}}>
         <label>短标题<input autoFocus required maxLength={80} value={title} placeholder="下次回来时，想找什么？" onChange={e => setTitle(e.target.value)}/></label>
         {original && <div className="bookmarks-preview">{original.text}</div>}
-        {!native && <label>我的问题<textarea required rows={6} maxLength={16000} value={text}
+        {!native && <label>我的问题<textarea required rows={6} value={text} aria-invalid={overLimit}
           placeholder="写下完整问题，也可以粘贴后修改" onChange={e => setText(e.target.value)}/></label>}
+        {overLimit && <div role="alert">问题超过 16,000 字符，请精简后再保存。</div>}
         <label>说明（可选）<textarea rows={2} maxLength={1000} value={note} onChange={e => setNote(e.target.value)}/></label>
         <small>{native ? '原话删除或变化后，标题和说明仍会保留。' : '问题正文独立保存，不受原对话删除影响。'}</small>
         <footer><Button variant="quiet" onClick={() => original ? close() : entry ? read(entry) : list()}>取消</Button>
-          <Button type="submit" variant="primary" disabled={!title.trim() || !native && !text.trim()}>{entry ? '保存修改' : native ? '保存收藏' : '保存问题'}</Button></footer>
+          <Button type="submit" variant="primary" disabled={!title.trim() || !native && (!text.trim() || overLimit)}>{entry ? '保存修改' : native ? '保存收藏' : '保存问题'}</Button></footer>
       </form> : entry && <>
         <h3>{entry.title}</h3>
         <small>{workspace.label} · {kind[entry.kind]} · {timestamp(entry.createdAt)} 收藏</small>
