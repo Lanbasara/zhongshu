@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { HarnessError, type Binding, type EvidencePage, type ReadMeter } from '../types.ts';
 import { type Connection, NativeRejection } from './connection.ts';
-import { eventSchema, object, runId, textContent, turnAt, type Snapshot } from './native.ts';
+import { boundaryFrom, eventSchema, object, runId, textContent, turnAt, type Snapshot } from './native.ts';
 
 const record = z.object({ type: z.literal('event'), event: eventSchema.extend({
   surfaceOp: z.string().max(64).optional(), time: z.number().nullable().optional(),
@@ -15,6 +15,8 @@ export async function* dshEvidence(connection: Connection, binding: Binding, met
   const generation = connection.generation;
   if (head.header.parentSession || head.header.origin || head.header.cwd !== binding.cwd || head.header.id !== binding.id)
     throw new HarnessError('denied');
+  const boundary = boundaryFrom(head);
+  if (boundary && boundary.openTurnStartSeq !== null) throw new HarnessError('incomplete');
   const outline = head.projections.values.turnOutline;
   if (!outline || head.projections.asOfSeq !== head.cursor) throw new HarnessError('incompatible');
   const guarded: ReadMeter = { signal: meter.signal, received: n => meter.received(n), begin() {

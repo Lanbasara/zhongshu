@@ -11,6 +11,7 @@ export const location = z.strictObject({
 export type Location = z.infer<typeof location>;
 const words = z.array(key.refine(s => s.trim().length > 0 && [...s].length <= 64)).min(1).max(6);
 const limit = (max: number, value: number) => z.int().min(1).max(max).default(value);
+const start = z.int().nonnegative().max(2*1024**2).default(0);
 const window = { from: z.int().nonnegative().optional(), until: z.int().positive().optional() };
 export const request = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('list'), ...window, limit: limit(15,5) }),
@@ -18,8 +19,8 @@ export const request = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('locate'), at: handle, terms: words, limit: limit(10,4) }),
   z.strictObject({ action: z.literal('after'), at: handle, role: z.enum(['user','assistant','all']).default('user'), limit: limit(10,4) }),
   z.strictObject({ action: z.literal('around'), at: handle, before: z.int().min(0).max(3).default(1), after: z.int().min(0).max(3).default(1) }),
-  z.strictObject({ action: z.literal('read'), at: handle, count: limit(5,1), size: limit(1200,600) }),
-  z.strictObject({ action: z.literal('reopen'), source: location }),
+  z.strictObject({ action: z.literal('read'), at: handle, count: limit(5,1), size: limit(1200,600), start }),
+  z.strictObject({ action: z.literal('reopen'), source: location, start }),
   z.strictObject({ action: z.literal('trace'), at: handle, limit: limit(12,4) }),
   z.strictObject({ action: z.literal('more'), cursor: handle }),
 ]);
@@ -48,7 +49,7 @@ export function failure(error: unknown): string {
   if (/BINDING_MISMATCH/.test(error.code)) return 'denied';
   if (/PROTOCOL_INVALID|RESPONSE_INVALID/.test(error.code)) return 'incompatible';
   return ['denied','caller_unbound','invalid','unsupported','disabled','offline','timeout','oversize','incompatible',
-    'source_missing','source_changed','source_unverifiable','compacted_no_original','no_progress','expired','read_limit','budget']
+    'incomplete','source_missing','source_changed','source_unverifiable','compacted_no_original','no_progress','expired','read_limit','budget']
     .includes(error.code) ? error.code : 'offline';
 }
 export function errorReply(code: string): Reply {

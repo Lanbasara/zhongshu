@@ -605,8 +605,8 @@ class CodexAdapter implements HarnessAdapter {
     finally { await this.release(binding.id); }
   }
 
-  evidence(input: Binding, meter: import('../types.ts').ReadMeter) {
-    return codexEvidence(this.rpc, bindingSchema.parse(input), meter);
+  evidence(input: Binding, meter: import('../types.ts').ReadMeter, parentId?: string) {
+    return codexEvidence(this.rpc, bindingSchema.parse(input), meter, parentId);
   }
 
   async history(input: Binding, olderCursor?: string, limit = 50): Promise<HistoryPage> {

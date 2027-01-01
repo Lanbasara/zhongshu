@@ -54,8 +54,14 @@ async function jsonBody(response: Response, meter?: ReadMeter): Promise<unknown>
   if (!reader) throw new HarnessError('DSH_RESPONSE_INVALID');
   const chunks: Uint8Array[] = []; let bytes = 0;
   try {
-    while (true) { const part = await reader.read(); if (part.done) break; try { meter?.received(part.value.byteLength); } catch (error) { await reader.cancel(); throw error; }
-      bytes += part.value.byteLength; if (bytes > MAX_BODY) { await reader.cancel(); throw new HarnessError('DSH_RESPONSE_TOO_LARGE'); } chunks.push(part.value); }
+    while (true) {
+      const part = await reader.read();
+      if (part.done) break;
+      try { meter?.received(part.value.byteLength); } catch (error) { await reader.cancel(); throw error; }
+      bytes += part.value.byteLength;
+      if (bytes > MAX_BODY) { await reader.cancel(); throw new HarnessError('DSH_RESPONSE_TOO_LARGE'); }
+      chunks.push(part.value);
+    }
     const body = Buffer.concat(chunks);
     const contentType = response.headers.get('content-type') ?? '';
     if (contentType.startsWith('multipart/form-data;')) {

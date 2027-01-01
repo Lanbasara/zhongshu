@@ -65,11 +65,15 @@ export async function scan(budget: ScanBudget, c: Bound, visit: Visitor, ancesto
   const adapter = scope.deps.adapters.get(c.harnessId);
   if (!adapter?.evidence) fail('unsupported');
   // Prove the entire inherited prefix in native order. DSH changes the turn namespace but preserves event seq.
+  if (c.state.status === 'running' || c.state.status === 'waiting') fail('incomplete');
+  let parentId: string | undefined;
   const prefix: Prefix[] = [];
   const dsh = c.harnessId === 'dsh';
   const end = c.binding.details.atSeq;
   if (c.fork) {
-    const parent = scope.get(c.fork.sourceId);
+    const parent = scope.deps.store.getConversation(c.fork.sourceId);
+    if (!scope.allowed(parent)) fail('source_unverifiable');
+    parentId = parent.binding.id;
     if (parent.harnessId !== c.harnessId || parent.createdAt > c.createdAt || dsh && !Number.isSafeInteger(end))
       fail('source_unverifiable');
     const stop = c.fork.runId;
@@ -84,12 +88,13 @@ export async function scan(budget: ScanBudget, c: Bound, visit: Visitor, ancesto
   let copying = false;
   let copied = 0;
   const seen = new Set<string>();
-  for await (const page of adapter.evidence(c.binding,meter)) {
+  for await (const page of adapter.evidence(c.binding,meter,parentId)) {
     scope.check(c);
     budget.check();
     if (page.compacted) result.compacted = true;
     if (page.gap) result.gaps.add(page.gap);
     for (const raw of page.messages) {
+      budget.check();
       const id = revision(raw.id,raw.runId);
       if (seen.has(id)) fail('no_progress');
       seen.add(id);
@@ -119,6 +124,7 @@ export async function scan(budget: ScanBudget, c: Bound, visit: Visitor, ancesto
       visit(point,text);
     }
   }
+  budget.check();
   if (copied !== prefix.length) fail('source_changed');
   result.cut = revision(result.cut,result.compacted);
   return result;

@@ -8,7 +8,7 @@ export { renderHistory, type Location, type Reply } from './contract.ts';
 
 type Target = { c: Bound; source?: Location; cut?: string };
 type Page = Progress & {
-  q: Query; scenes: Bound[]; index: number; cut?: string; clipped?: boolean; matched: boolean; incomplete: boolean;
+  q: Query; scenes: Bound[]; seen: Map<string,string>; contents: Map<string,string>; index: number; cut?: string; clipped?: boolean; matched: boolean; incomplete: boolean;
 };
 const handle = () => randomBytes(12).toString('base64url');
 const day = 86_400_000;
@@ -69,7 +69,7 @@ export class HistoryInvestigation {
   private open(q: Query): Page {
     const scope = this.scope;
     const workspace = this.check().id;
-    const start = { q, skip:0, offset:0, index:0, matched:false, incomplete:false };
+    const start = { q, seen:new Map<string,string>(), contents:new Map<string,string>(), skip:0, offset:0, index:0, matched:false, incomplete:false };
     if (q.action === 'list' || q.action === 'find') {
       const now = this.now();
       const shift = this.offset*60_000;
@@ -139,8 +139,10 @@ export class HistoryInvestigation {
   }
 
   private async execute(page: Page, budget: ScanBudget): Promise<Reply> {
-    const { q, scenes } = page;
+    const { q, scenes, seen, contents } = page;
+    const initialIndex = page.index;
     const scope = this.scope;
+    for (const at of seen.values()) this.target(at);
     const anchor = q.action === 'reopen' ? q.source : 'at' in q ? this.target(q.at).source : undefined;
     const limit = 'limit' in q ? q.limit : 7;
     const cursor = handle();
@@ -148,8 +150,6 @@ export class HistoryInvestigation {
     const r: Reply = { v:1, action:q.action, status:'partial', items:[], coverage,
       scope:{workspace:this.check().id,archive:scope.archive,...('from' in q ? {from:q.from,until:q.until} : {})},
       stop:[], next:'' };
-    const seen = new Map<string,string>();
-    const contents = new Map<string,string>();
     let attempted = false;
     const summarize = (more: boolean) => {
       const s = this.spent;
@@ -160,8 +160,10 @@ export class HistoryInvestigation {
         totalCalls:s.calls+budget.calls,totalBytes:s.bytes+budget.bytes };
       r.cursor = more && available ? cursor : undefined;
       coverage.pending = scenes.length-page.index;
-      coverage.complete = !more && !page.incomplete && !page.clipped;
+      const empty = !scenes.length && q.action === 'find';
+      coverage.complete = !more && !page.incomplete && !page.clipped && !empty;
       r.stop = [...new Set(coverage.gaps.map(g=>g.code))];
+      if (empty) r.stop.push('empty_scope');
       if (page.clipped) r.stop.push('directory_limit');
       if (more) r.stop.push(available ? 'page_limit' : 'budget');
       if (page.incomplete && !r.stop.length) r.stop.push('earlier_gap');
@@ -217,9 +219,8 @@ export class HistoryInvestigation {
       const window = new Window(q,page,page.index === 0 ? anchor : undefined);
       try {
         const result = await scan(budget,c,window.visit);
-        if (page.index === 0 && page.cut && page.cut !== result.cut)
-          fail(result.compacted ? 'compacted_no_original' : 'source_changed');
         const selection = window.finish(result);
+        if (page.index === 0 && page.cut && page.cut !== result.cut) fail('source_changed');
         if (q.action !== 'find' && q.action !== 'trace') page.cut = result.cut;
         attempted = true;
         coverage.scanned++;
@@ -247,8 +248,13 @@ export class HistoryInvestigation {
     }
     summarize(page.index < scenes.length);
     if (r.cursor) {
-      if (r.items.length === 0 && !coverage.scanned && !coverage.gaps.length) fail('budget');
-      this.pages.set(cursor,page);
+      const used = cost(r);
+      if (r.items.length === 0 && initialIndex === page.index || this.spent.chars+used.chars+500 > 6000 ||
+          this.spent.output+used.bytes+500 > 24*1024) {
+        delete r.cursor;
+        r.stop = r.stop.map(code => code === 'page_limit' ? 'budget' : code);
+        r.next = '本次预算已到，保留已核实的位置';
+      } else this.pages.set(cursor,page);
     }
     return r;
   }

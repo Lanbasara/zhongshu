@@ -3,10 +3,11 @@ import { HarnessError, type Binding, type EvidencePage, type ReadMeter } from '.
 import { itemsPage, mapItem, nativeId } from './protocol.ts';
 import { RpcError, type CodexRpc } from './rpc.ts';
 
-const identity = z.object({ thread: z.object({ id: nativeId, cwd: z.string().max(4096) }) });
+const identity = z.object({ thread: z.object({ id: nativeId, cwd: z.string().max(4096),
+  parentThreadId: nativeId.nullable(), forkedFromId: nativeId.nullable(), status:z.object({type:z.string().max(64)}) }) });
 
 /** thread/search has no workspace filter. Read only the registered thread, without resuming it. */
-export async function* codexEvidence(rpc: CodexRpc, binding: Binding, meter: ReadMeter): AsyncIterable<EvidencePage> {
+export async function* codexEvidence(rpc: CodexRpc, binding: Binding, meter: ReadMeter, parentId?: string): AsyncIterable<EvidencePage> {
   await rpc.connect();
   const generation = rpc.connection;
   const request = async (method: string, options: Record<string, unknown>) => {
@@ -23,7 +24,9 @@ export async function* codexEvidence(rpc: CodexRpc, binding: Binding, meter: Rea
     }
   };
   const { thread } = identity.parse(await request('thread/read', { includeTurns: false }));
-  if (thread.id !== binding.id || thread.cwd !== binding.cwd) throw new HarnessError('denied');
+  if (thread.id !== binding.id || thread.cwd !== binding.cwd || thread.parentThreadId ||
+      (thread.forkedFromId ?? undefined) !== parentId) throw new HarnessError('denied');
+  if (thread.status.type === 'active') throw new HarnessError('incomplete');
   let cursor: string | null = null;
   const seen = new Set<string>();
   do {

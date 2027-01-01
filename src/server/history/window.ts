@@ -45,7 +45,7 @@ export class Window {
     const q = this.query;
     const at = this.anchor;
     const center = !!at && point.source.item === at.item && point.source.turn === at.turn;
-    if (center && point.source.revision !== at.revision) fail('source_changed');
+    if (center && (point.source.revision !== at.revision || point.source.role !== at.role || point.source.time !== at.time)) fail('source_changed');
     let keep: number, size = 180, start = 0;
     let matched: Row['matched'];
     if (q.action === 'find' || q.action === 'locate') {
@@ -71,12 +71,13 @@ export class Window {
       } else if (q.action === 'read' || q.action === 'reopen') {
         keep = q.action === 'read' ? q.count : 1;
         size = q.action === 'read' ? q.size : 600;
-        // The offset applies to the first remaining row only, once the window is anchored.
+        if (center) start = q.start;
         if (this.progress.offset) size += this.progress.offset;
       } else return;
     }
     if (!keep) return;
     const chars = Array.from(text);
+    if (start >= chars.length) fail('invalid');
     const end = Math.min(chars.length,start+size);
     this.rows.unshift({ point, text:chars.slice(start,end).join(''), span:[start,end], length:chars.length, matched,
       truncated:start > 0 || end < chars.length });
@@ -90,8 +91,9 @@ export class Window {
     if (q.action === 'read' || q.action === 'reopen') {
       const size = q.action === 'read' ? q.size : 600;
       for (const [i,row] of rows.entries()) {
-        const start = i === 0 ? this.progress.offset : 0;
-        row.text = [...row.text!].slice(start,start+size).join('');
+        const base = row.span![0]!;
+        const start = i === 0 ? this.progress.offset || base : base;
+        row.text = [...row.text!].slice(start-base,start-base+size).join('');
         row.span = [start,start+[...row.text].length];
         row.truncated = row.span[1]! < row.length!;
       }

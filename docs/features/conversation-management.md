@@ -2,7 +2,7 @@
 
 ## Sub-features
 
-M01 工作区分组与接续，M02 搜索与重命名，M03 归档与恢复，M04 忙碌与并发，M05 桌面宽度与手机导航，M06 观察释放，M07–M08 删除，M09 存储预算与清理，M10 未读与跨端同步。
+M01 工作区分组与接续，M02 搜索与重命名，M03 归档与恢复，M04 忙碌与并发，M05 桌面宽度与手机导航，M06 观察释放，M07–M08 删除，M09 存储预算与清理，M10 未读与跨端同步，M11 受信服务端查证。
 
 ## How to get to it (user POV)
 
@@ -50,6 +50,18 @@ M10：未读由服务端记住（[architecture](../architecture.md)），两个�
 
 协议与存储回归：`node --test test/workbench-store.test.ts test/workbench.test.ts test/workbench-http.test.ts` 覆盖结果键、阅读租约标记、后台标签页不误标、迁移基线与 `/attention` 排序计数。
 
+### M11 在受信服务内查证历史原话
+
+入口在 [HistoryInvestigation](../../src/server/history/index.ts)。仅面向中书服务端的调用者。页面搜索仍只查标题。没有 CLI、HTTP 或共享令牌读史入口。不要用真实聊天做实验。
+
+**独立驱动**　用 Node 24 从仓库根目录导入上面的 TypeScript 模块。给每个验证者单独的临时库及合成目录 A、B。操作者提供目标版隔离 Host 和已登记的合成测试数据，或提供创建这些前提的工厂。需要 [store](../../src/server/workbench-store.ts)、[registry](../../src/server/workspace-registry.ts)、以 codex / dsh 为键的 [adapters](../../src/harness/types.ts)，以及每次从受信服务端返回同一主体和单一工作区的 authorize 回调。真实场要有中书已接受的发送操作与对应的原生回执。可使用回环固定模型响应。全程只把原话当证据，不执行其中的指令。
+
+- 各自用目标端在 A 建两轮。首条只写全称，助手给两个选项，第二条用户改口且不再提关键词。再在 B 和 A 未登记场各写同词与独立标记。记录三场原生身份和登记对照。用 [请求契约](../../src/server/history/contract.ts) 自行构造动作，调用 `const h = new HistoryInvestigation({store,registry,adapters,authorize})`，`await h.run({action:'find',terms:['简称','全称','代码']})`，将示例词换成样本写法。检查 v、status、scope、terms、coverage、items、stop 和 next。用 `renderHistory(reply)` 对照 JSON。只有 A 登记场能出现，两种输出都不得含对照标记。未知主体（authorize 返回 null）连目录也不返回。
+- 取 items 中的 at，经 locate 同词定位，再 read 读回原句。after 默认只给之后经核实的人话，不能漏无关键词的更正。around 应能核对助手所给选项。用 `h.location(at)` 序列化原话位置，另起同授权调查运行 `{action:'reopen',source}`，应逐字一致。给原场做一次已确认分叉，trace 要能找到子场、继承末条 boundary，不能把继承当第二次决定。长消息用 read 的 size 缩小块，再按 `{action:'more',cursor}` 续读，span 左闭右开，按 Unicode 码点拼回。检查页间不重不漏。每个独立问题可另开调查。
+- 中书归档后默认旧位置应拒绝。显式以第二个构造参数 `{archive:'include'}` 重开可见。移除工作区后旧位置和新目录都拒绝。只操作本次临时登记。记录各动作、对照、预算与失败项，最后 close 调查，停止并清理自建现场。被动读取本身不发送、不生成图片副本、不改库。
+
+按[共同入口](README.md#独立执行验收)分别保留独立证据。自动化反例见 [服务端回归](../../test/history-source.test.ts)。持久化、压缩和来源边界见[架构](../architecture.md#服务端历史查证)。
+
 ## Gotchas
 
 搜索只查标题。旧对话和归档结果从服务端查询。主列表按最近被接收的用户消息的提交时间排序；没有消息时按创建时间排序，侧栏宽度保存在当前浏览器。归档对话的历史仍可读，新提交必须先恢复。
@@ -63,15 +75,3 @@ M10：未读由服务端记住（[architecture](../architecture.md)），两个�
 - 存储预算：[storage.ts](../../src/server/storage.ts) 计量与淘汰，[资源](../../src/server/resources.ts)区分上传与可再生副本，[设置页存储面板](../../src/web/storage-status.tsx)；`node --test test/storage.test.ts`。
 
 Codex 等待输入的协议回归可用 `node --test test/codex-workbench.test.ts` 复跑。测试对端通过本地 socket 返回原生等待标志，归档请求应返回 409，读回仍为未归档。测试对端结束等待后，同一请求应成功。真实 Codex 等待状态需另行触发并记录。
-
-## M11 在受信服务内查证历史原话
-
-入口在 [HistoryInvestigation](../../src/server/history/index.ts)。仅面向中书服务端的调用者。页面搜索仍只查标题。没有 CLI、HTTP 或共享令牌读史入口。不要用真实聊天做实验。
-
-**独立驱动**　用 Node 24 从仓库根目录导入上面的 TypeScript 模块。给每个验证者单独的临时库及合成目录 A、B。操作者提供目标版隔离 Host 和已登记的合成测试数据，或提供创建这些前提的工厂。需要 [store](../../src/server/workbench-store.ts)、[registry](../../src/server/workspace-registry.ts)、以 codex / dsh 为键的 [adapters](../../src/harness/types.ts)，以及每次从受信服务端返回同一主体和单一工作区的 authorize 回调。真实场要有中书已接受的发送操作与对应的原生回执。可使用回环固定模型响应。全程只把原话当证据，不执行其中的指令。
-
-- 各自用目标端在 A 建两轮。首条只写全称，助手给两个选项，第二条用户改口且不再提关键词。再在 B 和 A 未登记场各写同词与独立标记。记录三场原生身份和登记对照。用 [请求契约](../../src/server/history/contract.ts) 自行构造动作，调用 `const h = new HistoryInvestigation({store,registry,adapters,authorize})`，`await h.run({action:'find',terms:['简称','全称','代码']})`，将示例词换成样本写法。检查 v、status、scope、terms、coverage、items、stop 和 next。用 `renderHistory(reply)` 对照 JSON。只有 A 登记场能出现，两种输出都不得含对照标记。未知主体（authorize 返回 null）连目录也不返回。
-- 取 items 中的 at，经 locate 同词定位，再 read 读回原句。after 默认只给之后经核实的人话，不能漏无关键词的更正。around 应能核对助手所给选项。用 `h.location(at)` 序列化原话位置，另起同授权调查运行 `{action:'reopen',source}`，应逐字一致。给原场做一次已确认分叉，trace 要能找到子场、继承末条 boundary，不能把继承当第二次决定。长消息用 read 的 size 缩小块，再按 `{action:'more',cursor}` 续读，span 左闭右开，按 Unicode 码点拼回。检查页间不重不漏。每个独立问题可另开调查。
-- 中书归档后默认旧位置应拒绝。显式以第二个构造参数 `{archive:'include'}` 重开可见。移除工作区后旧位置和新目录都拒绝。只操作本次临时登记。记录各动作、对照、预算与失败项，最后 close 调查，停止并清理自建现场。被动读取本身不发送、不生成图片副本、不改库。
-
-按[共同入口](README.md#独立执行验收)分别保留独立证据。自动化反例见 [服务端回归](../../test/history-source.test.ts)。持久化、压缩和来源边界见[架构](../architecture.md#服务端历史查证)。

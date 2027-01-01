@@ -11,8 +11,9 @@ export function revision(...parts: unknown[]): string {
   return createHmac('sha256', key).update(JSON.stringify(parts)).digest('hex');
 }
 export type Access = { workspace: string; principal: string };
+type Adapter = Pick<HarnessAdapter,'id'|'evidence'>;
 export type Dependencies = {
-  store: WorkbenchStore; registry: WorkspaceRegistry; adapters: ReadonlyMap<HarnessId,HarnessAdapter>;
+  store: WorkbenchStore; registry: WorkspaceRegistry; adapters: ReadonlyMap<HarnessId,Adapter>;
   /** Provided only by the trusted server, never populated from tool arguments. */
   authorize: () => Access | null;
 };
@@ -22,9 +23,10 @@ export class Scope {
   readonly deps: Dependencies;
   readonly archive: Archive;
   private readonly initial?: Access;
-  private readonly adapters: Map<HarnessId,HarnessAdapter>;
+  private readonly adapters: Map<HarnessId,Adapter>;
   constructor(deps: Dependencies, archive: Archive) {
     this.deps = deps;
+    if (!['active','only','include'].includes(archive)) fail('invalid');
     this.archive = archive;
     const grant = deps.authorize();
     if (grant) this.initial = { ...grant };

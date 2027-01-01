@@ -218,7 +218,7 @@ export type ReadMeter = {
 };
 
 export interface HarnessAdapter {
-  evidence?(binding: Binding, meter: ReadMeter): AsyncIterable<EvidencePage>;
+  evidence?(binding: Binding, meter: ReadMeter, parentId?: string): AsyncIterable<EvidencePage>;
   readonly id: HarnessId;
   readonly earlyInput?: 'current' | 'soon';
   /**

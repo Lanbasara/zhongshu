@@ -1,0 +1,215 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { HarnessError, type Binding, type EvidenceMessage, type HarnessAdapter, type HarnessId, type ReadMeter } from '../src/harness/types.ts';
+import { openDatabase } from '../src/server/database.ts';
+import { productMigrations } from '../src/server/migrations.ts';
+import { createWorkbenchStore } from '../src/server/workbench-store.ts';
+import { WorkspaceRegistry } from '../src/server/workspace-registry.ts';
+import { HistoryInvestigation, renderHistory } from '../src/server/history/index.ts';
+
+function fixture(t: TestContext) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(),'history-')));
+  const db = openDatabase(join(root,'db'), productMigrations);
+  t.after(() => { db.close(); rmSync(root,{recursive:true,force:true}); });
+  const spaces = ['A','B'].map(id => ({id,label:id,directory:join(root,id)}));
+  for (const space of spaces) mkdirSync(space.directory);
+  const registry = new WorkspaceRegistry(db,spaces,[]);
+  let now = Date.UTC(2026,9,10,16);
+  const store = createWorkbenchStore(db,{now:()=>now});
+  const native = new Map<string,EvidenceMessage[]>();
+  const compacted = new Set<string>();
+  const calls: string[] = [];
+  const failures = new Map<string,string>();
+  const adapter = (id: HarnessId) => ({
+    id, async *evidence(b: Binding, meter: ReadMeter) {
+      const rows = native.get(b.id)!;
+      for (let i=rows.length; i>=0; i-=2) {
+        meter.begin(); calls.push(b.id);
+        if (failures.has(b.id)) throw new HarnessError(failures.get(b.id)!);
+        const messages = rows.slice(Math.max(0,i-2),i).reverse();
+        meter.received(Buffer.byteLength(JSON.stringify(messages)));
+        yield {messages,compacted:compacted.has(b.id)};
+      }
+    },
+  } satisfies Pick<HarnessAdapter,'id'|'evidence'>);
+  const adapters = new Map<HarnessId,Pick<HarnessAdapter,'id'|'evidence'>>([['codex',adapter('codex')],['dsh',adapter('dsh')]]);
+  const deps = {store,registry,adapters,authorize:(): {workspace:string;principal:string}|null => ({workspace:'A',principal:'server'})};
+  const open = (archive?: 'include'|'only') => new HistoryInvestigation(deps,{archive,now:()=>now});
+  function create(host: HarnessId, workspaceId='A', parent?: {id:string;rows:EvidenceMessage[]}, binding:string=randomUUID()) {
+    now++;
+    const id = randomUUID(), cwd = join(root,workspaceId);
+    const configuration = {modelId:'fixture',permissionId:'read-only'};
+    const fork = parent && {sourceId:parent.id,runId:parent.rows.at(-1)!.runId};
+    const run = (n:number) => host==='codex' ? 'turn-'+n : 'dsh:'+binding+':turn:'+n;
+    store.createConversation({id,harnessId:host,cwd,workspaceId,configuration,title:'同名'},fork);
+    const rows = parent?.rows.map((r,i)=>({...r,runId:run(i)})) ?? [];
+    store.saveBinding(id,{id:binding,cwd,configuration,details:fork ? {atSeq:rows.length-1,inheritedRunId:run(rows.length-1)} : {}});
+    store.setConversationState(id,{readiness:'ready',state:{status:'idle',configurationVerified:true,pendingInputs:0}});
+    native.set(binding,rows);
+    function say(text:string,kind: 'user'|'assistant'='user',record=true) {
+      const runId=run(rows.length);
+      const operationId=kind==='user' ? randomUUID() : undefined;
+      if (operationId && record) {
+        store.enqueueOperation({id:operationId,conversationId:id,type:'message',payload:{text}});
+        store.claimOperation(operationId);store.settleOperation(operationId,{outcome:'accepted',runId});
+      }
+      rows.push({id:String(rows.length),runId,seq:rows.length,text,kind,operationId,time:null});
+    }
+    return {id,binding,rows,say};
+  }
+  return {root,db,open,create,deps,store,registry,native,compacted,failures,calls,advance:(n:number)=>{now+=n;}};
+}
+
+const find = {action:'find',terms:['简称','甲股份','123456']};
+test('server scope, partial coverage, literal variants, user correction and passive read',async t=>{
+  const f=fixture(t);
+  const a=f.create('codex'); a.say('甲股份'); a.say('一或二','assistant'); a.say('改第二个'); a.say('建议不动','assistant');
+  const b=f.create('dsh','B'); b.say('甲股份 elsewhere');
+  const x=f.create('dsh'); x.say('甲股份 unavailable'); f.failures.set(x.binding,'disabled');
+  const outside=f.create('codex','A',undefined,b.binding); outside.say('另一端同号');
+  const h=f.open();
+  const changes=f.db.prepare('SELECT total_changes() n').get()!.n;
+  const r=await h.run(find);
+  assert.equal(r.status,'partial'); assert.deepEqual(r.stop,['disabled']);
+  assert.deepEqual(r.terms?.tried,find.terms);
+  assert.equal(r.items.length,1); const at=r.items[0]!.at;
+  assert.equal(r.items[0]?.conversation,a.id);
+  assert.equal(r.items[0]?.time,null);
+  assert.doesNotMatch(JSON.stringify(r)+renderHistory(r),/elsewhere|unavailable/);
+  const after=await h.run({action:'after',at});
+  assert.deepEqual(after.items.map(i=>i.text),['改第二个']);
+  const around=await h.run({action:'around',at:after.items[0]!.at});
+  assert.deepEqual(around.items.map(i=>i.text),['一或二','改第二个','建议不动']);
+  assert.equal(f.db.prepare('SELECT total_changes() n').get()!.n,changes);
+  assert.deepEqual((await h.run({...find,cwd:f.root})).stop,['invalid']);
+  assert.deepEqual((await h.run({...find,terms:['a\nb']})).stop,['invalid']);
+  f.deps.authorize=()=>null;
+  assert.deepEqual((await h.run({action:'read',at})).stop,['caller_unbound']);
+  assert.deepEqual((await f.open().run({action:'list'})).stop,['caller_unbound']);
+});
+
+test('NFC positions, paging the same match, role and range without gaps',async t=>{
+  const f=fixture(t); const a=f.create('codex');
+  a.say('🧭E\u0301甲股份'); a.say('甲股份1'); a.say('甲股份2'); a.say('甲股份3');
+  const h=f.open();
+  const r=await h.run({...find,terms:['é','甲股份']});
+  assert.deepEqual(r.items[0]?.matched?.map(m=>m.span),[[1,3],[3,6]]);
+  const at=r.items[0]!.at;
+  const first=await h.run({action:'locate',at,terms:find.terms,limit:2});
+  const second=await h.run({action:'more',cursor:first.cursor});
+  assert.deepEqual([...first.items,...second.items].map(i=>i.text),a.rows.map(m=>m.text));
+  assert.equal(second.cursor,undefined);
+  assert.deepEqual((await h.run({action:'more',cursor:first.cursor})).stop,['expired']);
+  const tail=await h.run({action:'after',at,limit:1});
+  const rest=await h.run({action:'more',cursor:tail.cursor});
+  assert.deepEqual([tail.items[0]?.text,rest.items[0]?.text],['甲股份1','甲股份2']);
+  const range=await h.run({action:'read',at,count:2});
+  assert.deepEqual(range.items.map(i=>i.text),a.rows.slice(0,2).map(i=>i.text));
+});
+
+test('long message round trip, fixed cut and escaped human output',async t=>{
+  const f=fixture(t);const a=f.create('dsh');
+  const long='甲'.repeat(598)+'🧭甲股份\u001b[2J'+'乙'.repeat(640);
+  a.say(long);
+  const h=f.open(); const hit=await h.run(find);
+  assert.deepEqual(hit.items[0]?.matched?.[0]?.span,[599,602]);
+  assert.doesNotMatch(renderHistory(hit),/\u001b/);
+  let page=await h.run({action:'read',at:hit.items[0]!.at});
+  let assembled='';
+  for (;;) {
+    assert.ok([...JSON.stringify(page)].length<=1600);
+    const row=page.items[0]!;
+    assert.equal(row.span![0],[...assembled].length); assembled+=row.text;
+    if (!page.cursor) break;
+    page=await h.run({action:'more',cursor:page.cursor});
+  }
+  assert.equal(assembled,long);
+  const first=await h.run({action:'read',at:hit.items[0]!.at,size:2});
+  a.say('新增');
+  assert.deepEqual((await h.run({action:'more',cursor:first.cursor})).stop,['source_changed']);
+});
+
+test('reopen checks text, native identity, compaction, archive and deletion',async t=>{
+  const f=fixture(t); const a=f.create('codex');a.say('甲股份','assistant');
+  const h=f.open();const at=(await h.run(find)).items[0]!.at;
+  const source=JSON.parse(JSON.stringify(h.location(at)));
+  const reopen=()=>f.open().run({action:'reopen',source});
+  f.store.renameConversation(a.id,'新名字');
+  assert.equal((await reopen()).items[0]?.text,'甲股份');
+  a.rows[0]!.text='乙股份';
+  assert.deepEqual((await reopen()).stop,['source_changed']);
+  a.rows[0]!.text='甲股份';
+  f.store.setArchived(a.id,true,()=>true);
+  assert.deepEqual((await reopen()).stop,['denied']);
+  assert.equal((await f.open('only').run({action:'reopen',source})).status,'ok');
+  f.store.setArchived(a.id,false,()=>true);
+  a.rows.length=0; f.create('codex').say('甲股份');
+  assert.deepEqual((await reopen()).stop,['source_missing']);
+  f.compacted.add(a.binding);assert.deepEqual((await reopen()).stop,['compacted_no_original']);
+  f.store.deletions.begin(a.id);
+  assert.deepEqual((await reopen()).stop,['denied']);
+  f.store.deletions.nativeDone(a.id);f.store.deletions.complete(a.id);
+  assert.deepEqual((await reopen()).stop,['denied']);
+});
+
+for (const host of ['dsh','codex'] as const) test(host+' verifies inherited prefix and keeps the independent correction',async t=>{
+  const f=fixture(t); const a=f.create(host); a.say('甲股份');a.say('等订单','assistant');
+  const b=f.create(host,'A',a);b.say('改等公告');
+  const h=f.open();const hit=await h.run(find);
+  assert.equal(hit.items.length,1);assert.equal(hit.items[0]!.inherited,true);
+  const split=f.open();
+  const first=await split.run({...find,limit:1});
+  const next=await split.run({action:'more',cursor:first.cursor});
+  assert.equal(next.status,'ok');
+  assert.deepEqual(next.items,[]);
+  const trace=await h.run({action:'trace',at:hit.items[0]!.at});
+  assert.deepEqual(trace.items.map(r=>r.relation),['self','parent']);
+  assert.equal((await h.run({action:'after',at:trace.items[0]!.boundary})).items[0]?.text,'改等公告');
+  b.rows[1]!.text='伪造的前缀';
+  const invalid=await f.open().run(find);
+  assert.deepEqual(invalid.stop,['source_changed']);
+  assert.equal(invalid.items[0]?.conversation,a.id);
+});
+
+test('ambiguous, changed, revoked and foreign mappings fail closed',async t=>{
+  const f=fixture(t); const a=f.create('codex');a.say('甲股份');
+  const b=f.create('dsh','B');b.say('甲股份');
+  const h=f.open();const at=(await h.run(find)).items[0]!.at;
+  assert.ok(f.calls.every(c=>c===a.binding));
+  const source=h.location(at)!;
+  for (const change of [{workspace:'B'},{conversation:b.id},{binding:'unmapped'}]) {
+    const r=await f.open().run({action:'reopen',source:{...source,...change}});
+    assert.deepEqual(r.stop,['denied']);assert.equal(r.scope,undefined);
+  }
+  f.create('codex','B',undefined,a.binding);
+  assert.deepEqual((await h.run({action:'read',at})).stop,['denied']);
+  assert.equal((await f.open().run({action:'list'})).items.length,0);
+  renameSync(join(f.root,'A'),join(f.root,'old'));mkdirSync(join(f.root,'A'));
+  assert.deepEqual((await f.open().run(find)).stop,['denied']);
+});
+
+test('revalidation after await and on continuation, including removal',async t=>{
+  const f=fixture(t); const a=f.create('codex');a.say('甲股份');a.say('甲股份2');
+  const h=f.open();const hit=await h.run(find);
+  const r=await h.run({action:'locate',terms:find.terms,limit:1,at:hit.items[0]!.at});
+  const pending=f.open().run(find);
+  f.registry.remove('A');
+  for (const result of [await pending,await h.run({action:'more',cursor:r.cursor})]) {
+    assert.deepEqual(result.stop,['denied']);assert.deepEqual(result.items,[]);assert.equal(result.scope,undefined);
+  }
+});
+
+test('unknown roles, untried terms and explicit gaps do not produce no_match',async t=>{
+  const f=fixture(t);const a=f.create('dsh');a.say('甲股份','user',false);
+  const gap=await f.open().run(find);
+  assert.deepEqual(gap.stop,['unknown_role']);assert.deepEqual(gap.items,[]);
+  f.failures.set(a.binding,'source_missing');const r=await f.open().run(find);
+  assert.deepEqual(r.terms?.untried,find.terms);assert.equal(r.status,'partial');
+  f.failures.set(a.binding,'private failure text');assert.deepEqual((await f.open().run(find)).stop,['offline']);
+  f.advance(8*86400000);
+  assert.equal((await f.open().run(find)).items.length,0);
+});
