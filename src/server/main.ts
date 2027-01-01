@@ -49,7 +49,7 @@ async function main() {
     plugins = createPluginManagement(db, harnesses.plugins);
     const store = createWorkbenchStore(db, { onChange: (change: WorkbenchChange) => { transport?.changed(change); triggers?.changed(change); }, storageBudget: config.storageBudget });
     const registry = new WorkspaceRegistry(db, harnesses.workspaces, harnesses.workspaceRoots, await loadWorkspaceArchives(config.dataDirectory));
-    workbench = new Workbench(store, harnesses.workspaces, harnesses.adapters, registry);
+    workbench = new Workbench(store, harnesses.workspaces, harnesses.adapters, registry, harnesses.holdings);
     transport = createWorkbenchHttp(workbench);
     accounts = createHarnessAccounts([...harnesses.adapters.values()], { notify: event => { void push.notify(event); }, log: event => app?.log.info(event) });
     const source = workbench;

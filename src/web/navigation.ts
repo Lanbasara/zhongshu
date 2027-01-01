@@ -9,6 +9,7 @@ export type Route =
   | { kind: 'conversation'; id: string; notice?: string; turn?: string }
   | { kind: 'new'; workspaceId?: string }
   | { kind: 'draft'; id: string }
+  | { kind:'notebook'; workspaceId:string; tab:'notes'|'reviews'|'portfolio' }
   | { kind: 'schedule'; tab?: string }
   | { kind: 'settings'; tab?: string }
   | { kind: 'archive' };
@@ -49,6 +50,8 @@ export function parseRoute(hash: string): Route {
     } catch { /* An unreadable workspace opens a plain draft. */ }
     return { kind: 'new' };
   }
+  const notebook = /^#notebook:([A-Za-z0-9_-]{1,64})(?::(portfolio|reviews))?$/.exec(hash);
+  if (notebook) return {kind:'notebook',workspaceId:notebook[1]!,tab:notebook[2] === 'portfolio' ? 'portfolio' : notebook[2] === 'reviews' ? 'reviews' : 'notes'};
   const schedule = scheduleEntry.exec(hash);
   if (schedule) return schedule[1] ? { kind: 'schedule', tab: schedule[1] } : { kind: 'schedule' };
   const settings = settingsEntry.exec(hash);
@@ -62,6 +65,7 @@ export function routeHash(route: Route): string {
     case 'conversation': return `#${route.id}` + (route.turn ? `:turn:${encodeURIComponent(route.turn)}` : '');
     case 'new': return `#new:${encodeURIComponent(route.workspaceId ?? '')}`;
     case 'draft': return `#draft/${route.id}`;
+    case 'notebook': return '#notebook:'+route.workspaceId+(route.tab === 'notes' ? '' : ':'+route.tab);
     case 'schedule': return route.tab && route.tab !== 'calendar' ? `#schedule:${route.tab}` : '#schedule';
     case 'settings': return route.tab && route.tab !== 'workspaces' ? `#settings:${route.tab}` : '#settings';
     case 'archive': return '#archive';

@@ -1,5 +1,8 @@
 // Layer 5 (ADR 0024): the front desk. Callers see the same Workbench as before; it assembles the desks below,
 // hands each call to the desk that owns it, composes conversation snapshots, and starts, sweeps and closes.
+import { notebook, reviewCounts } from './notebook.ts';
+import type { NotebookCommand } from '../shared/notebook.ts';
+import type { HoldingsSettings } from './harness-config.ts';
 import { bookmarks } from './bookmarks.ts';
 import type { BookmarkCommand } from '../shared/bookmarks.ts';
 import { StoreError } from './workbench-store.ts';
@@ -46,7 +49,9 @@ export class Workbench {
   private archiveSweepAt = 0;
   private closing?: Promise<void>;
 
-  constructor(store: WorkbenchStore, initialWorkspaces: Workspace[], adapters: Map<HarnessId, HarnessAdapter>, registry?: WorkspaceRegistry) {
+  private readonly holdings?: HoldingsSettings;
+  constructor(store: WorkbenchStore, initialWorkspaces: Workspace[], adapters: Map<HarnessId, HarnessAdapter>, registry?: WorkspaceRegistry, holdings?: HoldingsSettings) {
+    this.holdings = holdings;
     this.store = store;
     const tasks = this.tasks;
     const bindings = this.bindings = new Bindings(store, initialWorkspaces, adapters, tasks, registry);
@@ -119,6 +124,17 @@ export class Workbench {
       await this.tasks.settle();
     })();
     return this.closing;
+  }
+
+  reviewCounts(today:string) {
+    this.tasks.assertOpen();
+    return reviewCounts(this.store,this.bindings.registry,today);
+  }
+
+  notebook(workspace:string, input:NotebookCommand, session:()=>string|undefined) {
+    this.tasks.assertOpen();
+    return this.tasks.task(() => notebook(this.store,this.bindings.registry,this.holdings,workspace,input,
+      () => this.tasks.closed ? undefined : session()));
   }
 
   bookmarks(workspace: string, input: BookmarkCommand, session: () => string | undefined) {

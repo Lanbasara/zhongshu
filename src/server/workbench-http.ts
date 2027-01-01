@@ -1,3 +1,4 @@
+import { notebookCommand, notebookReply, reviewQuery, reviewSummary } from '../shared/notebook.ts';
 import { bookmarkCommand, bookmarkReply } from '../shared/bookmarks.ts';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { ServerResponse } from 'node:http';
@@ -230,6 +231,18 @@ export function createWorkbenchHttp(workbench: Workbench, input: Partial<z.input
         const status = typeof code === 'number' && code >= 400 && code < 500 ? code : 500;
         if (status === 500) privateApp.log.error({ event: 'workbench_request_failed' });
         return reply.code(status).send({ error: status === 500 ? 'workbench_unavailable' : 'invalid_request' });
+      });
+      privateApp.post('/review-counts', { bodyLimit: 1024 }, async (request,reply) => {
+        parse(noQuery,request.query);
+        const {today} = parse(reviewQuery,request.body);
+        return json(reply,reviewSummary.parse(workbench.reviewCounts(today)));
+      });
+      privateApp.post('/workspaces/:id/notebook', { bodyLimit:128*1024 }, async (request,reply) => {
+        parse(noQuery,request.query);
+        const {id} = parse(workspaceParams,request.params);
+        const input = parse(notebookCommand,request.body);
+        const result = await workbench.notebook(id,input,() => context.auth.authenticate(context.token(request))?.id);
+        return json(reply,notebookReply.parse(result));
       });
       privateApp.post('/workspaces/:id/bookmarks', { bodyLimit: 128 * 1024 }, async (request,reply) => {
         parse(noQuery,request.query);

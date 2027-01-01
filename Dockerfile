@@ -13,6 +13,7 @@ WORKDIR /app
 ARG REVISION=development
 LABEL org.opencontainers.image.revision=$REVISION
 COPY package.json package-lock.json ./
+RUN apk add --no-cache python3
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund && mkdir /data && chown 10001:10001 /data && chmod 700 /data
 COPY --from=build /app/dist ./dist
 RUN --mount=from=build,source=/app/scripts/check-release.mjs,target=/tmp/check-release.mjs,ro node /tmp/check-release.mjs --image

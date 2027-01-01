@@ -8,6 +8,7 @@ const notice = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
 test('every page has an address that reads back as the same page', () => {
   const routes: Route[] = [
     { kind: 'home' }, { kind: 'conversation', id }, { kind: 'draft', id }, { kind: 'new' }, { kind: 'new', workspaceId: 'haokun-stock' },
+    {kind:'notebook',workspaceId:'a',tab:'notes'}, {kind:'notebook',workspaceId:'a',tab:'portfolio'}, {kind:'notebook',workspaceId:'a',tab:'reviews'},
     { kind: 'schedule' }, { kind: 'schedule', tab: 'tasks' }, { kind: 'settings' },
     { kind: 'settings', tab: 'account' }, { kind: 'archive' },
   ];

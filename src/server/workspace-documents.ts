@@ -29,7 +29,7 @@ function fileIdentity(info: BigIntStats): string {
 }
 
 // On Linux each lookup is relative to an open directory, even if an Agent renames it.
-async function withWorkspaceDirectory<T>(root: string, parts: string[], action: (directory: string) => Promise<T>, identity?: string): Promise<T> {
+export async function withWorkspaceDirectory<T>(root: string, parts: string[], action: (directory: string) => Promise<T>, identity?: string): Promise<T> {
   async function walk(path: string, index: number): Promise<T> {
     const handle = await open(path, directoryFlags);
     try {
@@ -67,7 +67,7 @@ function format(path: string) {
   return kind;
 }
 
-async function readBytes(directory: string, name: string, limit: number) {
+export async function readBytes(directory: string, name: string, limit: number) {
   const file = join(directory, name);
   const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {

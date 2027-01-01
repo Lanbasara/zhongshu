@@ -1,4 +1,7 @@
 import { z } from 'zod';
+import { Notebook } from './notebook/view.tsx';
+import { useReviews, type Page as NotebookPage } from './notebook/book.tsx';
+import { NotebookText } from 'lucide-react';
 import { Bookmarks, type BookmarkTarget } from './bookmarks.tsx';
 import { Archive, Bookmark, CalendarDays, FileText, FolderOpen, MoreHorizontal, PanelLeft, Pencil, RefreshCw, Search, Settings, SquarePen } from 'lucide-react';
 import { Button, IconButton, Kbd, Menu, MenuItem, StatusDot, modifierKey, type StatusKind } from './ui/controls.tsx';
@@ -111,7 +114,7 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
   /** Every page has its own address (navigation.ts): a conversation, a draft, the schedule, settings or the archive. */
   const opened = useMemo(() => parseRoute(location.hash), []);
   const entry = opened.kind === 'settings' ? opened : undefined;
-  const [view, setView] = useState<'settings' | 'archive' | 'schedule' | undefined>(() => entry ? 'settings' : opened.kind === 'schedule' ? 'schedule' : opened.kind === 'archive' ? 'archive' : undefined);
+  const [view, setView] = useState<'settings' | 'archive' | 'schedule' | 'notebook' | undefined>(() => entry ? 'settings' : opened.kind === 'notebook' ? 'notebook' : opened.kind === 'schedule' ? 'schedule' : opened.kind === 'archive' ? 'archive' : undefined);
   /** `#schedule` or `#schedule:<tab>` opens the schedule (ADR 0021). */
   const [scheduleTab, setScheduleTab] = useState<ScheduleTab>(() => scheduleTabs.find(tab => opened.kind === 'schedule' && tab.id === opened.tab)?.id ?? 'calendar');
   /** An agent notification to show in place once its conversation is open (`#<conversation>:notice:<id>`). */
@@ -152,6 +155,7 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
   const [draft, setDraft] = useState<Draft>({ text: '' });
   const [draftOwner, setDraftOwner] = useState<string>();
   const [creating, setCreating] = useState<DraftPage | undefined>(() => opened.kind === 'draft' ? { id: opened.id } : undefined);
+  const [book,setBook] = useState<Extract<Route,{kind:'notebook'}>|undefined>(() => opened.kind === 'notebook' ? opened : undefined);
   const [bookmarkTarget,setBookmarkTarget] = useState<BookmarkTarget>();
   const [continuing, setContinuing] = useState<NewDraft[]>();
   const [addedWorkspace,setAddedWorkspace]=useState<string>();
@@ -856,11 +860,26 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
   const openScheduleRef = useRef(openSchedule); openScheduleRef.current = openSchedule;
   /** A workspace file named by a timeline entry: a new draft in that workspace with the file open beside it. */
   const openWorkspaceFile = (workspaceId: string, path: string) => { startDraft(workspaceId); readerOrigin.current = null; setSubagentPanel(undefined); setReaderTarget({ workspaceId, path }); setReader(true); };
+  const reviews = useReviews(csrf,configuration?.workspaces,report);
+  const bookSpace = configuration?.workspaces.find(w => w.id === book?.workspaceId);
+  const showBook = (route:Extract<Route,{kind:'notebook'}>) => {
+    setBook(route); setView('notebook'); setReader(false); setSubagentPanel(undefined); setNavigation(false);
+  };
+  const openBook = (tab:NotebookPage = 'notes',id?:string) => {
+    const current = id ?? (view === 'notebook' ? book?.workspaceId : creating ? readNewDraft(creating.id)?.workspaceId : conversation?.workspaceId);
+    const space = configuration?.workspaces.find(w => w.id === current) ??
+      configuration?.workspaces.find(w => w.id === reviews.counts[0]?.workspace) ?? configuration?.workspaces[0];
+    if (!space) return;
+    const route = {kind:'notebook',workspaceId:space.id,tab} as const;
+    pageHistory.page(routeHash(route),'push'); showBook(route);
+  };
+  const reviewBadge = reviews.failed ? <span className="nb-badge">未核对</span> : reviews.late || reviews.due ?
+    <span className="nb-badge">{reviews.late > 0 && <b>错过 {reviews.late}</b>}{reviews.due > 0 && <span>今天 {reviews.due}</span>}</span> : null;
   const showArchive = () => { setView('archive'); setReader(false); setSubagentPanel(undefined); setNavigation(false); };
   const openArchive = () => { pageHistory.page(routeHash({ kind: 'archive' }), 'push'); showArchive(); };
   const showHome = () => { setSelected(undefined); setCreating(undefined); setView(undefined); setNavigation(false); };
   /** The page this state shows, to tell a real page change from a step over an overlay entry. */
-  const currentRoute: Route = view === 'settings' ? { kind: 'settings', tab: settingsTab } : view === 'schedule' ? { kind: 'schedule', tab: scheduleTab }
+  const currentRoute: Route = view === 'notebook' && book ? book : view === 'settings' ? { kind: 'settings', tab: settingsTab } : view === 'schedule' ? { kind: 'schedule', tab: scheduleTab }
     : view === 'archive' ? { kind: 'archive' } : creating ? { kind: 'draft', id: creating.id }
     : selected ? { kind: 'conversation', id: selected, turn:targetTurn } : { kind: 'home' };
   const showRoute = (route: Route) => {
@@ -869,6 +888,7 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
     else if (route.kind === 'new') startDraft(route.workspaceId, 'replace');
     else if (route.kind === 'schedule') showSchedule(scheduleTabs.find(tab => tab.id === route.tab)?.id ?? 'calendar');
     else if (route.kind === 'settings') showSettings(settingsTabs.find(tab => tab.id === route.tab)?.id ?? 'workspaces');
+    else if (route.kind === 'notebook') showBook(route);
     else if (route.kind === 'archive') showArchive();
     else showHome();
   };
@@ -916,7 +936,7 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
     return () => { alive = false; };
   }, [pendingNotice, selected, snapshot, items]);
   const conversationView = !view && !creating && selected;
-  const header = view ? <div className="header-title"><h1>{view === 'settings' ? '设置' : view === 'schedule' ? '日程' : '已归档'}</h1>{view === 'settings' && <span className="header-meta">{settingsTabs.find(tab => tab.id === settingsTab)?.label}</span>}</div>
+  const header = view ? <div className="header-title"><h1>{view === 'settings' ? '设置' : view === 'schedule' ? '日程' : view === 'notebook' ? '记事本' : '已归档'}</h1>{view === 'settings' && <span className="header-meta">{settingsTabs.find(tab => tab.id === settingsTab)?.label}</span>}</div>
     : creating ? <div className="header-title"><h1>新对话</h1></div>
     : !selected ? <div className="header-title"><h1>中书</h1></div>
     : <div className="header-title">
@@ -929,6 +949,7 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
     {conversationView && conversation?.subagents && <SubagentTrigger ref={subagentTrigger} running={conversation.subagents.running} unverified={conversation.subagents.unverified}
       total={conversation.subagents.total} attention={conversation.subagents.resultsPending} expanded={!!subagentPanel}
       onClick={() => subagentPanel ? closeSubagents() : openSubagents()}/>}
+    {(narrow || collapsed) && view !== 'notebook' && reviewBadge && <button aria-label="记事本回看" onClick={() => openBook('reviews',reviews.counts[0]?.workspace)}>{reviewBadge}</button>}
     {searchButton}
     {!view && !narrow && <IconButton label="打开工作区文件" tooltip="工作区文件" aria-expanded={reader} disabled={!configuration?.workspaces.length} onClick={openFiles}><FolderOpen size={16}/></IconButton>}
     {conversationView && conversation && <Menu label="对话操作" trigger={<MoreHorizontal size={17}/>} align="end">
@@ -945,9 +966,11 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
       <SidebarAction icon={<SquarePen size={16}/>} label="新对话" current={!!creating && !view} onClick={() => startDraft()}/>
       <SidebarAction icon={<FileText size={16}/>} label="继续草稿" onClick={() => { setNavigation(false); setContinuing(listNewDrafts()); }}/>
       <SidebarAction icon={<Search size={16}/>} label={narrow ? '搜索对话、工作区和操作' : '搜索与跳转'} ariaLabel="搜索与跳转" shortcut={narrow ? undefined : [modifierKey, 'K']} onClick={() => { setNavigation(false); setSearching(true); }}/>
+      <SidebarAction icon={<NotebookText size={16}/>} label="记事本" ariaLabel="记事本" current={view === 'notebook'}
+        disabled={!configuration?.workspaces.length} badge={reviewBadge} onClick={() => openBook()}/>
       <SidebarAction icon={<Bookmark size={16}/>} label="收藏" disabled={!configuration?.workspaces.length} onClick={() => {
         setNavigation(false);
-        const current = creating ? readNewDraft(creating.id)?.workspaceId : conversation?.workspaceId;
+        const current = view === 'notebook' ? book?.workspaceId : creating ? readNewDraft(creating.id)?.workspaceId : conversation?.workspaceId;
         const workspace = configuration?.workspaces.find(w => w.id === current) ?? configuration?.workspaces[0];
         if (workspace) setBookmarkTarget({workspace:workspace.id});
       }}/>
@@ -975,6 +998,11 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
       {view !== 'settings' && <AccountBanner accounts={accounts.accounts} onOpen={() => openSettings('account')}/>}
       {view === 'settings' ? <SettingsView tab={settingsTab} onTab={changeSettingsTab} configuration={configuration} workspaceAction={setWorkspaceAction} csrf={csrf} report={report}
           storage={storage} connection={connectionView} logout={logout} busy={busy} revision={listRevision} choose={choose} manage={setManaging} accounts={accounts}/>
+        : view === 'notebook' ? book && bookSpace && configuration ?
+          <Notebook key={bookSpace.id} space={bookSpace} workspaces={configuration.workspaces} csrf={csrf} report={report}
+            page={book.tab} go={openBook} counts={reviews.counts} day={reviews.day} reload={reviews.reload} refresh={reviews.refresh}
+            draft={text => startDraft(bookSpace.id,'push',text)} bookmarks={entry => setBookmarkTarget({workspace:bookSpace.id,entry})}/>
+          : <p className="view-status">{configuration ? '工作区不可用，请从侧栏重新打开。' : '正在读取工作区…'}</p>
         : view === 'archive' ? <ArchiveView configuration={configuration} revision={listRevision} csrf={csrf} report={report} choose={choose} manage={setManaging}/>
         : view === 'schedule' ? <ScheduleView csrf={csrf} report={report} configuration={configuration} revision={listRevision} tab={scheduleTab}
           onTab={changeScheduleTab} openConversation={choose} openFile={openWorkspaceFile}
@@ -1085,7 +1113,7 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
     {managing && <ManageDialog conversation={managing} onForks={() => {forks.list(managing);setManaging(undefined);}} workspaceLabel={configuration?.workspaces.find(w => w.id === managing.workspaceId)?.label ?? configuration?.removedWorkspaces?.find(w => w.id === managing.workspaceId)?.label ?? '未登记工作区'}
       csrf={csrf} close={() => setManaging(undefined)} changed={message => { pushToast({ title: message }); refreshNavigation(); }} report={report}/>}
     {bookmarkTarget && <Bookmarks target={bookmarkTarget} workspaces={configuration?.workspaces ?? []} csrf={csrf} report={report}
-      close={() => setBookmarkTarget(undefined)}
+      close={() => { setBookmarkTarget(undefined); reviews.refresh(); }}
       saved={() => { setBookmarkTarget(undefined); pushToast({title:'已收藏，可从侧栏「收藏」找回。'}); }}
       draft={(workspace,text) => { setBookmarkTarget(undefined); startDraft(workspace,'push',text); }}
       locate={(source,text) => {

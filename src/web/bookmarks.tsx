@@ -6,7 +6,7 @@ import { request, RequestError } from './workbench-client.ts';
 import { Button } from './ui/controls.tsx';
 import './bookmarks.css';
 
-export type BookmarkTarget = { workspace: string; message?: MessageAddress & {text:string} };
+export type BookmarkTarget = { workspace: string; entry?:BookmarkSummary; message?: MessageAddress & {text:string} };
 type Props = {
   target: BookmarkTarget; workspaces: WorkbenchConfiguration['workspaces']; csrf: string;
   close(): void; saved(): void; report(reason: unknown): void; draft(workspace: string,text: string): void;
@@ -101,7 +101,8 @@ function Collection({workspace,workspaces,switchWorkspace,target,csrf,close,save
   }
   useEffect(() => {
     createId.current = crypto.randomUUID();
-    if (!original) list();
+    if (target.entry && target.workspace === workspace.id) read(target.entry);
+    else if (!original) list();
     return () => { pending.current?.abort(); pending.current = undefined; };
   },[]);
 
@@ -171,7 +172,7 @@ function Collection({workspace,workspaces,switchWorkspace,target,csrf,close,save
         <small>{workspace.label} · {kind[entry.kind]} · {timestamp(entry.createdAt)} 收藏</small>
         {entry.note && <p className="bookmarks-note">{entry.note}</p>}
         {view === 'remove' ? <>
-          <p>{native ? '将移除这条收藏和说明，原对话不受影响。' : '将删除问题正文和说明。'}已带入的草稿不受影响。</p>
+          <p>{native ? '将移除这条收藏和说明，原对话不受影响。' : '将删除问题正文和说明。'}依附这条收藏的记事本关联与提醒一同移除。已带入的草稿不受影响。</p>
           <footer><Button onClick={() => read(entry)}>返回</Button>
             <Button variant="danger" onClick={() => run({action:'remove',...identity()},() => list())}>确认{remove}</Button></footer>
         </> : <>

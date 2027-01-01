@@ -11,7 +11,12 @@ import type { PluginBackend } from './plugin-backend.ts';
 import { dshPlugins, dshPluginSources } from './dsh-plugins.ts';
 
 const absolutePath = z.string().min(1).max(4096).refine(isAbsolute);
+const holdings = z.strictObject({
+  python: absolutePath, pluginRoot: absolutePath, workspaces: z.array(workspaceIdSchema).min(1).max(256),
+});
+export type HoldingsSettings = z.infer<typeof holdings>;
 const configuration = z.object({
+  holdings: holdings.optional(),
   workspaces: z.array(z.object({ id: workspaceIdSchema, label: z.string().min(1).max(100), directory: absolutePath, managedWrites: z.boolean().optional() }).strict()).max(16).default([]),
   workspaceRoots: z.array(z.object({ id: workspaceIdSchema, label: workspaceLabelSchema, directory: absolutePath }).strict()).max(16).default([]),
   codex: z.object({ socketPath: absolutePath, workspaceToolsProfile: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/).optional(), pluginManagerSocketPath: absolutePath.optional() }).strict().optional(),
@@ -35,7 +40,7 @@ async function readToolToken(path: string): Promise<string> {
 }
 
 /** Operator-owned configuration is never accepted from a browser request. */
-export async function loadHarnesses(file: string | undefined, dataDirectory: string): Promise<{ workspaces: Workspace[]; workspaceRoots: WorkspaceRoot[]; adapters: Map<HarnessId, HarnessAdapter>; plugins: Partial<Record<HarnessId, PluginBackend>>; agentTools?: AgentToolsSettings }> {
+export async function loadHarnesses(file: string | undefined, dataDirectory: string): Promise<{ workspaces: Workspace[]; workspaceRoots: WorkspaceRoot[]; adapters: Map<HarnessId, HarnessAdapter>; plugins: Partial<Record<HarnessId, PluginBackend>>; agentTools?: AgentToolsSettings; holdings?: HoldingsSettings }> {
   if (!file) return { workspaces: [], workspaceRoots: [], adapters: new Map(), plugins: {} };
   if (!isAbsolute(file)) throw new Error('harness_config_requires_absolute_path');
   const info = await lstat(file);
@@ -68,6 +73,14 @@ export async function loadHarnesses(file: string | undefined, dataDirectory: str
       throw new Error('unsafe_workspace_configuration');
     workspaces.push({ ...input, directory, ...(config.dsh?.maintenanceExecutable ? { maintenance: maintenanceController(config.dsh.maintenanceExecutable) } : {}) });
   }
+  if (config.holdings) {
+    const {python,pluginRoot} = config.holdings;
+    for (const path of [python,pluginRoot]) {
+      if (resolve(path) !== path || contains(privateRoot,path) ||
+        [...workspaceRoots,...workspaces].some(w => contains(w.directory,path) || contains(path,w.directory)))
+        throw new Error('unsafe_holdings_configuration');
+    }
+  }
   const adapters = new Map<HarnessId, HarnessAdapter>();
   const plugins: Partial<Record<HarnessId, PluginBackend>> = {};
   if (config.codex) {
@@ -79,5 +92,5 @@ export async function loadHarnesses(file: string | undefined, dataDirectory: str
     if (config.dsh.pluginSources) plugins.dsh = dshPlugins(config.dsh.launchFile, config.dsh.pluginSources);
   }
   const agentTools = config.agentTools ? { port: config.agentTools.port, token: await readToolToken(config.agentTools.tokenFile), ...(config.agentTools.browser ? { browser: true } : {}) } : undefined;
-  return { workspaces, workspaceRoots, adapters, plugins, ...(agentTools ? { agentTools } : {}) };
+  return { workspaces, workspaceRoots, adapters, plugins, holdings:config.holdings, ...(agentTools ? { agentTools } : {}) };
 }

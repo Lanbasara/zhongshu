@@ -9,6 +9,7 @@
 | 主界面、输入交互、组件工作台与发布隔离 | [interface](interface.md)：I01–I05 | fixture、浏览器与本地构建；原生链路按关联地图 |
 | 登录、刷新、退出、密码重置后失效 | [access](access.md)：A01–A05 | 真实应用、两个独立浏览器上下文 |
 | 独立草稿、首发创建、默认回退、思考深度、核对首发与对话分叉 | [conversations](conversations.md) 的 C01–C15 | fixture。C05/C08/C09 原生分支需真实 Harness，C15 覆盖 Codex 与 DSH |
+| 工作区记事本、持仓与手动回看 | [notebook](notebook.md) N01–N05 | 合成资料、Codex 与 DSH、桌面与窄屏 |
 | 工作区收藏、回原处和带到新草稿 | [bookmarks](bookmarks.md) B01–B05 | fixture、Codex 与 DSH、桌面与窄屏 |
 | 工作区分组、侧栏调整、搜索与跳转、重命名、归档、删除、存储预算与未读同步 | [conversation-management](conversation-management.md)：M01–M11 | fixture、真实 Harness 与手机分支 |
 | 发送、接续、停止、排队与提前发送 | [execution](execution.md)：E01–E07 | fixture；原生轮次与接收语义需真实 Harness |
@@ -85,7 +86,7 @@ node test/support/feature-fixture.ts init --root "$zh_verify_root"
 
 以下命令在仓库根目录执行，使用同一 root。`--title` 必须精确匹配 inspect 中唯一的原生创建标题；不要复用名称。新建不再单独填标题：首条文字折叠空白后截取前 32 个 Unicode 字符作为标题，无文字为“新对话”。下文命令的示例标题都须替换成本轮 inspect 实际值；页面重命名只改产品标题，不能假定原生控制标题也改变。
 
-页内切换可用侧栏，也可直接改变地址。对话地址为 `#<对话ID>`，草稿为 `#draft/<草稿ID>`，其他页面使用 `#schedule[:标签]`、`#settings[:标签]` 或 `#archive`。旧 `#new:` 和 `#new:<工作区ID>` 是新建入口。改变 hash 和浏览器后退、前进均应显示对应页面，用标题和内容验证，见[界面 I07](interface.md)。用浏览器的指针点击打开「对话操作」等菜单。
+页内切换可用侧栏，也可直接改变地址。对话地址为 `#<对话ID>`，草稿为 `#draft/<草稿ID>`，记事本使用 `#notebook:<工作区ID>[:portfolio|:reviews]`，其他页面使用 `#schedule[:标签]`、`#settings[:标签]` 或 `#archive`。旧 `#new:` 和 `#new:<工作区ID>` 是新建入口。改变 hash 和浏览器后退、前进均应显示对应页面，用标题和内容验证，见[界面 I07](interface.md)。用浏览器的指针点击打开「对话操作」等菜单。
 
 ```sh
 node test/support/feature-fixture.ts inspect --root "$zh_verify_root"

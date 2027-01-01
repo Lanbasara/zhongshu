@@ -417,6 +417,22 @@ export const productMigrations: Migration[] = [{ version: 2, sql: `
   BEGIN
     UPDATE workbench_bookmarks SET conversation_id=NULL, source_json=NULL, version=version+1 WHERE conversation_id=OLD.id;
   END;
+` }, { version: 34, sql: `
+  CREATE TABLE workbench_notebook (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    workspace_id TEXT NOT NULL REFERENCES workbench_workspaces(id),
+    version INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    text TEXT,
+    bookmark_id TEXT UNIQUE REFERENCES workbench_bookmarks(id) ON DELETE CASCADE,
+    target_json TEXT NOT NULL, source_json TEXT,
+    due TEXT, check_day TEXT,
+    state TEXT NOT NULL DEFAULT 'active' CHECK(state IN ('active','reviewed','stopped')),
+    CHECK ((text IS NULL) <> (bookmark_id IS NULL))
+  ) STRICT;
+  CREATE INDEX workbench_notebook_workspace ON workbench_notebook(workspace_id,seq);
+  CREATE INDEX workbench_notebook_due ON workbench_notebook(due,workspace_id) WHERE state='active';
 ` }];
 
 /** Runs inside restoreDatabase's private staging transaction, before the database is published. */
