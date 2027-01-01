@@ -104,7 +104,7 @@ It reaches the app's `agentTools` endpoint, so `agentTools` must be configured (
 
 DSH supplies `DSH_SESSION_ID` and Codex supplies `CODEX_THREAD_ID` to shell commands. `--to 本对话` resolves the native conversation in the selected Power. DSH owns its native schedules. Zhongshu persists Codex schedules and delivers each occurrence through its App Server. See [ADR 0026](docs/adr/0026-shared-agent-capabilities.md).
 
-To make it available to agents, put `dist/sichen/bin` on the Host's `PATH` and give it the token file read-only. The app tells agents about it through the MCP server's instructions. Disabling the Host's native schedule tools is optional instance configuration.
+To make it available to agents, put `dist/sichen/bin` on the Host's `PATH` and give it the token file read-only. Verify `command -v sichen` and `sichen --help` in each actual Agent shell, including a login shell which may reset `PATH`. The app tells agents about it through the MCP server's instructions. Disabling the Host's native schedule tools is optional instance configuration.
 
 Locally:
 

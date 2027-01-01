@@ -82,7 +82,7 @@ test('MCP initialize exposes the same task-authoring guidance to DSH and Codex c
       assert.equal(init.result.protocolVersion, protocolVersion);
       assert.equal(init.result.instructions, `${RESULT_INSTRUCTIONS}\n\n${SICHEN_INSTRUCTIONS}`);
       // Protect the authoring clauses on the wire without snapshotting all prose. This is not a model-behavior test.
-      for (const clause of [/sichen --help/, /purpose and necessary background/, /skills or tools.*source material.*time or period.*when needed/,
+      for (const clause of [/sichen --help/, /sichen message propose/, /person must confirm/, /purpose and necessary background/, /skills or tools.*source material.*time or period.*when needed/,
         /Date time-sensitive facts and provisional judgments/,
         /user's requirements.*agent's provisional assumptions or conclusions/, /reassess.*not preserve.*required outcomes/,
         /Preserve user-specified fixed rules and check them as requested/, /within the user's authorization/, /does not authorize further action/,
@@ -91,6 +91,9 @@ test('MCP initialize exposes the same task-authoring guidance to DSH and Codex c
       }
     }
   }
+  const listing = await f.tools.inject({ method: 'POST', url: '/mcp', headers: { authorization: `Bearer ${TOKEN}` },
+    payload: { jsonrpc: '2.0', id: 2, method: 'tools/list' } });
+  assert.match(listing.json().result.tools[0].description, /司辰定时发送.*sichen message propose.*confirms/);
   assert.equal(f.created.length, 0, 'initializing clients does not create tasks');
   assert.equal(f.edits.length, 0, 'initializing clients does not edit tasks');
 });
@@ -101,6 +104,9 @@ test('task-authoring guidance is absent when sichen is not configured', async t 
   const init = (await tools.inject({ method: 'POST', url: '/mcp', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
     payload: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' }) })).json();
   assert.equal(init.result.instructions, RESULT_INSTRUCTIONS);
+  const listing = await tools.inject({ method: 'POST', url: '/mcp', headers: { authorization: `Bearer ${TOKEN}` },
+    payload: { jsonrpc: '2.0', id: 2, method: 'tools/list' } });
+  assert.doesNotMatch(listing.json().result.tools[0].description, /sichen/);
 });
 
 test('the agent server guards sichen endpoints with the token and the protocol', async t => {

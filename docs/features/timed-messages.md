@@ -43,7 +43,7 @@
 ```sh
 cli="$PWD/dist/sichen/bin/sichen"
 native="replace-with-native-id"
-at="2099-05-01 14:30"
+at="$(node -e 'console.log(new Date(Date.now()+8*3600000+90000).toISOString().slice(0,16).replace("T"," "))')"
 (
   cd "$zh_verify_root/workspace-a" || exit 1
   env -i PATH="$PATH" CODEX_THREAD_ID="$native" SICHEN_TOKEN_FILE="$zh_verify_root/sichen-token" \
@@ -51,8 +51,8 @@ at="2099-05-01 14:30"
 )
 ```
 
-1. 页面出现「助手代拟 · 待确认」，核对草稿、原话、时区，日程中没有待发记录。完成当前轮，重试上述命令须拒绝。关页跨过草稿时间，原生提交数不变。
-2. 打开草稿改时间和文字，确认。到点等投递，保持其运行，执行相同命令应拒绝。把 `message propose` 及其参数换成 `schedule edit unused-id --name probe`，应用应明确提示定时消息仍在执行或待核实。只用虚构不存在的 ID，不能对真实任务操作。完成后再查，保护解除。
+1. 页面出现「助手代拟 · 待确认」，核对草稿、原话、时区，日程中没有待发记录。完成当前轮，立即用新的未来时间重试上述命令须因当前轮已结束而拒绝。关页跨过草稿时间，原生提交数不变。
+2. 打开草稿改时间和文字，确认。到点等投递，保持其运行，将 `at` 更新为未来时间重试代拟，应因该轮来自定时投递而拒绝。把 `message propose` 及其参数换成 `schedule edit unused-id --name probe`，应用应明确提示定时消息仍在执行或待核实。只用虚构不存在的 ID，不能对真实任务操作。完成后再查，保护解除。
 
 ### D04
 

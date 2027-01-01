@@ -67,8 +67,12 @@ export function TimedDialog({ choice, title, csrf, available, close, finish, rep
   const dialog = useRef<HTMLDialogElement>(null);
   const { entry, id, conversation } = choice;
   const zone = entry?.timeZone ?? localZone();
-  const [local, setLocal] = useState(() => zoned(entry && entry.dueAt > Date.now()
-    ? entry.dueAt : Math.ceil((Date.now() + 30 * 60000) / 60000) * 60000, zone));
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const [local, setLocal] = useState(() => zoned(entry?.dueAt ?? Math.ceil((now + 30 * 60000) / 60000) * 60000, zone));
   const [text, setText] = useState(choice.text);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -83,7 +87,7 @@ export function TimedDialog({ choice, title, csrf, available, close, finish, rep
   const problem = !available ? '请等原对话和权限核实后再确认。'
     : !timedText.safeParse(text).success ? '请输入一条纯文字消息，不含命令，最多 16,000 字符。'
     : dueAt === null ? '请选择有效且不重复的当地时间。'
-    : dueAt <= Date.now() ? '请选择将来的时间。' : '';
+    : dueAt <= now ? '请选择将来的时间。' : '';
   async function change(body: TimedCommand) {
     if (busy) return;
     setBusy(true);
@@ -107,17 +111,18 @@ export function TimedDialog({ choice, title, csrf, available, close, finish, rep
       <button type="button" aria-label="关闭" disabled={busy} onClick={close}><X size={17}/></button></header>
     <p className="timed-target">本对话 · 仅一次<span>{title}</span></p>
     {entry?.reason && <p className="timed-warn">已错过 {display(entry.dueAt, zone)} · {missed[entry.reason]}</p>}
+    {editing && <p className="timed-original">原定 {display(entry.dueAt, zone)} · {zoneName(zone)}。保存前原预约仍有效。</p>}
     <div className="timed-when">
       <label>日期<input type="date" required disabled={busy} value={local.date} onChange={e => { setError(''); setLocal({ ...local, date: e.target.value }); }}/></label>
       <label>时间<input type="time" required disabled={busy} value={local.time} onChange={e => { setError(''); setLocal({ ...local, time: e.target.value }); }}/></label>
     </div>
     <div className="timed-quick">
       <span>{zoneName(zone)}</span>
-      <Button size="small" variant="quiet" disabled={busy} onClick={() => { setError(''); setLocal(zoned(Date.now() + 30 * 60000, zone)); }}>30 分钟后</Button>
+      <Button size="small" variant="quiet" disabled={busy} onClick={() => { setError(''); setLocal(zoned(Math.ceil((Date.now() + 30 * 60000) / 60000) * 60000, zone)); }}>30 分钟后</Button>
       <Button size="small" variant="quiet" disabled={busy} onClick={() => { setError(''); setLocal({ ...local, date: new Date(Date.parse(zoned(Date.now(), zone).date) + 86400000).toISOString().slice(0,10), time: '09:00' }); }}>明天 09:00</Button>
     </div>
     <label>待发原话<textarea rows={4} maxLength={16000} placeholder="到点在这里发什么？" value={text} disabled={busy} onChange={e => { setError(''); setText(e.target.value); }}/></label>
-    <p className="timed-help">{dueAt !== null && !problem && <strong>{shortDay(dueAt, zone, Date.now())} · {zoneName(zone)}<br/></strong>}
+    <p className="timed-help">{dueAt !== null && !problem && <strong>{shortDay(dueAt, zone, now)} · {zoneName(zone)}<br/></strong>}
       按原文发到这段对话。可以关页，也可以继续聊。忙碌或离线时最多等 5 分钟，错过后不会补发。</p>
     {(error || (problem && !!text.trim())) && <p className="timed-warn" role="alert">{error || problem}</p>}
     <footer>

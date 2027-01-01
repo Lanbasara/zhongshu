@@ -120,7 +120,7 @@ for (const harness of ['codex','dsh'] as const) {
     const timing = { confirmedAt: tomorrow - 30_000, sentAt: tomorrow + 700 };
     assert.deepEqual(f.store.timed.stamp(second.input.id), timing);
     assert.deepEqual((await f.work.open(f.id)).history.items.at(-1)?.timed, timing);
-    assert.throws(() => f.work.proposeTimedMessage(registered.id, harness, session, { ...f.command, dueAt: tomorrow + 8000 }), { code: 'timed_proposal_unavailable' });
+    await assert.rejects(f.work.proposeTimedMessage(registered.id, harness, session, { ...f.command, dueAt: tomorrow + 8000 }), { code: 'timed_proposal_unavailable' });
     await assert.rejects(f.work.recall(registered.id, { harness, session }, { action: 'find', terms: ['old'], days: 0, limit: 1, archived: false }), { code: 'recall_not_allowed' });
     f.native.state = { ...f.native.state, status: 'idle' };
     await f.work.reconcile(f.id);
@@ -139,21 +139,24 @@ for (const harness of ['codex','dsh'] as const) {
     const f = lab(t, harness);
     const propose = (text: string) => f.work.proposeTimedMessage(registered.id, harness, session, { text, dueAt: tomorrow, timeZone: 'UTC' });
     await f.work.start();
-    assert.throws(() => propose(words), { code: 'timed_proposal_unavailable' });
+    await assert.rejects(propose(words), { code: 'timed_proposal_unavailable' });
     await f.manual();
-    propose(words);
+    await propose(words);
     const old = f.entries()[0]!;
     assert.equal(old.state, 'proposal');
     assert.equal(old.confirmedAt, undefined);
-    propose('proposal #2');
+    await propose('proposal #2');
     assert.equal(f.entries().length, 1);
     assert.throws(() => f.work.changeTimedMessage(f.id, { ...f.command, id: old.id, version: old.version }), { code: 'timed_message_changed' });
     const edited = f.entries()[0]!;
     f.work.changeTimedMessage(f.id, { ...f.command, id: edited.id, version: edited.version });
-    propose('never confirmed');
+    await propose('never confirmed');
     assert.equal(f.entries().length, 2);
     assert.equal(f.store.timed.agenda().length, 1);
     f.native.state = { ...f.native.state, status: 'idle' };
+    assert.equal(f.store.getConversation(f.id)?.state.status, 'running');
+    await assert.rejects(propose('after the turn ended'), { code: 'timed_proposal_unavailable' });
+    assert.equal(f.entries().find(entry => entry.state === 'proposal')?.text, 'never confirmed');
     await f.tick();
     assert.equal(f.calls[1]?.input.text, words);
     f.native.state = { ...f.native.state, status: 'idle' };
@@ -162,6 +165,63 @@ for (const harness of ['codex','dsh'] as const) {
     assert.equal(f.entries()[0]?.state, 'proposal');
   });
 }
+
+test('a proposal read cannot authorize a later manual turn or survive the end of its caller', async t => {
+  const f = lab(t);
+  await f.work.start();
+  await f.manual();
+  const initial = f.native.state;
+  const gate = deferred<NativeState>();
+  f.peer.state = () => gate.promise;
+  const pending = f.work.proposeTimedMessage(registered.id, 'codex', session, { text: words, dueAt: tomorrow, timeZone: 'UTC' });
+  f.store.setConversationState(f.id, { state: { ...initial, status: 'idle' } });
+  gate.resolve(initial);
+  await assert.rejects(pending, { code: 'timed_proposal_unavailable' });
+  assert.deepEqual(f.entries(), []);
+});
+
+test('only four live checks at a time, with fair retries for simultaneous appointments', async t => {
+  const f = lab(t);
+  await f.work.start();
+  const states = deferred<NativeState>();
+  const checked = new Set<string>();
+  f.peer.state = async binding => { checked.add(binding.id); return states.promise; };
+  const configuration = { modelId: 'test', permissionId: 'limited' };
+  for (let i = 0; i < 9; ++i) {
+    const id = randomUUID();
+    f.store.createConversation({ id, harnessId: 'codex', configuration, cwd: registered.directory, workspaceId: registered.id });
+    f.store.saveBinding(id, { configuration, id: randomUUID(), cwd: registered.directory, details: {} });
+    f.store.setConversationState(id, { readiness: 'ready', state: idle });
+    f.work.changeTimedMessage(id, { ...f.command, id: randomUUID() });
+  }
+  try {
+    await f.tick();
+    await f.tick(tomorrow + 1000);
+    assert.equal(checked.size, 4);
+  } finally { states.resolve({ ...idle, status: 'running', runId: 'busy' }); }
+  await delay(0);
+  await f.tick(tomorrow + 2000);
+  await f.tick(tomorrow + 3000);
+  assert.equal(checked.size, 9);
+  assert.equal(f.calls.length, 0);
+  await f.tick(tomorrow + lateWindow);
+  assert.equal(f.store.timed.agenda().filter(item => item.state === 'missed').length, 9);
+});
+
+test('busy retries ease off, but an observed completion prompts a fresh check on the next tick', async t => {
+  const f = lab(t);
+  await f.work.start();
+  f.work.changeTimedMessage(f.id, f.command);
+  await f.manual();
+  const before = f.native.reads;
+  for (let sec = 0; sec < 20; sec++) await f.tick(tomorrow + sec * 1000);
+  assert.ok(f.native.reads - before < 10);
+  assert.equal(f.calls.length, 1);
+  f.native.state = { ...f.native.state, status: 'idle' };
+  await f.work.reconcile(f.id);
+  await f.tick(tomorrow + 20_000);
+  assert.equal(f.calls.length, 2);
+});
 
 test('reschedule, cancel and time expiry win while a fresh native state check is in flight', async t => {
   const f = lab(t);

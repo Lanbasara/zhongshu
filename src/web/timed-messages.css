@@ -11,6 +11,7 @@
 .timed-dialog h2 { display:flex; align-items:center; gap:8px; }
 .timed-dialog h2 svg { color:var(--zs-accent-text); }
 .timed-target { display:flex; gap:10px; white-space:nowrap; }
+.timed-dialog .timed-original { color:var(--zs-text-secondary); font-size:var(--zs-type-caption); }
 .timed-target span { overflow:hidden; text-overflow:ellipsis; }
 .timed-when { display:grid; grid-template-columns:minmax(0,1.45fr) minmax(0,1fr); gap:12px; }
 .timed-dialog label { display:grid; gap:6px; min-width:0; color:var(--zs-text-secondary); font-size:var(--zs-type-caption); font-weight:500; }
@@ -34,6 +35,8 @@
   .timed-dialog footer button { padding-inline:9px; }
 }
 @media(max-width:480px) {
-  .timed-excerpt { display:none; }
-  .timed-strip>button>span:nth-of-type(2) { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .timed-strip>button { display:grid; grid-template-columns:auto auto minmax(0,1fr) auto; row-gap:2px; }
+  .timed-strip>button>span:nth-of-type(2) { min-width:0; overflow-wrap:anywhere; }
+  .timed-action { grid-column:4; grid-row:1; }
+  .timed-excerpt { grid-column:2/-1; grid-row:2; }
 }

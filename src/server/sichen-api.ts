@@ -130,7 +130,7 @@ export function sichenRoutes(options: { operations: Operations; workbench: Workb
         if (dueAt === null || dueAt <= Date.now()) throw new SichenFailure('invalid_time', 400, ['请选择将来且唯一的当地时间。']);
         const workspace = workspaceFor(input.cwd);
         try {
-          workbench.proposeTimedMessage(workspace.id, input.harness, input.session,
+          await workbench.proposeTimedMessage(workspace.id, input.harness, input.session,
             { text: input.text, dueAt, timeZone: input.timeZone });
         } catch { throw new SichenFailure('timed_proposal_unavailable', 409); }
         return { confirmed: false, dueAt, timeZone: input.timeZone };

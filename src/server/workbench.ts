@@ -207,7 +207,7 @@ export class Workbench {
   // Sending, stopping, Plan and skills.
   changeTimedMessage(id: string, input: TimedCommand) { this.desks.timed.change(id, input); }
   proposeTimedMessage(workspaceId: string, harness: HarnessId, session: string, draft: TimedDraft) {
-    this.desks.timed.propose(workspaceId, harness, session, draft);
+    return this.desks.timed.propose(workspaceId, harness, session, draft);
   }
   enqueue(input: OperationInput) { return this.desks.execution.enqueue(input); }
   compact(id: string, operationId: string) { return this.desks.execution.compact(id, operationId); }

@@ -125,8 +125,8 @@ export function createTimedStore(db: DatabaseSync, now: () => number, mutate: Mu
   function releaseGuard(id: string, state: Conversation['state']) {
     const current = ['idle','interrupted','failed'].includes(state.status) ? state.runId : null;
     if (!current && !state.terminalRunId) return;
-    db.prepare(`UPDATE workbench_timed_messages SET guarded=0 WHERE guarded=1 AND conversation_id=? AND operation_id IN
-      (SELECT id FROM workbench_operations WHERE conversation_id=? AND status='accepted' AND run_id IN (?,?))`)
-      .run(id, id, current ?? null, state.terminalRunId ?? null);
+    db.prepare(`UPDATE workbench_timed_messages AS t SET guarded=0 WHERE guarded=1 AND conversation_id=? AND EXISTS
+      (SELECT 1 FROM workbench_operations WHERE id=t.operation_id AND status='accepted' AND run_id IN (?,?))`)
+      .run(id, current ?? null, state.terminalRunId ?? null);
   }
 }
