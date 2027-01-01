@@ -1,0 +1,6 @@
+interface:
+  display_name: "查旧话"
+  short_description: "根据原话核对之前的决定和后来的修正"
+  default_prompt: "请用 $recall 帮我核对之前的讨论。"
+policy:
+  allow_implicit_invocation: false

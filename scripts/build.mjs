@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 
 const root = new URL('../', import.meta.url);
@@ -28,6 +28,18 @@ await writeFile(new URL('version.json', simen), `${JSON.stringify({ version: pkg
 await mkdir(new URL('bin/', simen), { recursive: true });
 await writeFile(new URL('bin/chrome-devtools', simen), "#!/usr/bin/env node\nimport { main } from '../cli.js';\nprocess.exitCode = await main(process.argv.slice(2));\n", { mode: 0o755 });
 await writeFile(new URL('bin/simen-host', simen), "#!/usr/bin/env node\nimport { main } from '../runtime.js';\nawait main();\n", { mode: 0o755 });
+// A dependency-free client and two opt-in skills. Only ship the reviewed entry points.
+const zhongshu = new URL('zhongshu/', dist);
+await writeFile(new URL('package.json', zhongshu), `${JSON.stringify({ name: 'zhongshu-history', private: true, type: 'module' })}\n`);
+await writeFile(new URL('version.json', zhongshu), `${JSON.stringify({ version: pkg.version, revision })}\n`);
+await mkdir(new URL('bin/', zhongshu), { recursive: true });
+await writeFile(new URL('bin/zhongshu', zhongshu), "#!/usr/bin/env node\nimport { main } from '../cli.js';\nprocess.exitCode = await main(process.argv.slice(2));\n", { mode: 0o755 });
+for (const name of ['recall', 'ask-next']) {
+  const folder = `skills/${name}/`;
+  await mkdir(new URL(folder + 'agents/', zhongshu), { recursive: true });
+  for (const file of ['SKILL.md', 'agents/openai.yaml'])
+    await copyFile(new URL('src/zhongshu/' + folder + file, root), new URL(folder + file, zhongshu));
+}
 const boundary = spawnSync(process.execPath, ['scripts/check-release.mjs', '--seal'], { cwd: root, stdio: 'inherit' });
 if (boundary.error || boundary.status !== 0) throw new Error('Release boundary failed');
 console.log(`Built ${pkg.name} ${pkg.version} (${revision})`);

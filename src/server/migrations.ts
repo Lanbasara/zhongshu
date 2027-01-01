@@ -400,6 +400,19 @@ export const productMigrations: Migration[] = [{ version: 2, sql: `
     created_at INTEGER NOT NULL
   ) STRICT;
   CREATE INDEX workbench_compactions_conversation ON workbench_compactions(conversation_id);
+` }, { version: 33, sql: `
+  CREATE TABLE workbench_bookmarks (
+    id TEXT PRIMARY KEY,
+    conversation_id TEXT NOT NULL REFERENCES workbench_conversations(id) ON DELETE CASCADE,
+    item_id TEXT NOT NULL,
+    run_id TEXT,
+    role TEXT NOT NULL CHECK(role IN ('user','assistant')),
+    digest TEXT NOT NULL,
+    label TEXT NOT NULL,
+    saved_at INTEGER NOT NULL,
+    UNIQUE(conversation_id, item_id)
+  ) STRICT;
+  CREATE INDEX workbench_bookmarks_order ON workbench_bookmarks(saved_at DESC, id DESC);
 ` }];
 
 /** Runs inside restoreDatabase's private staging transaction, before the database is published. */

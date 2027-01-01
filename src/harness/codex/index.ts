@@ -637,7 +637,8 @@ class CodexAdapter implements HarnessAdapter {
       newest.item.text?.trim() && typeof newest.completedAtMs === 'number' ? newest.item.id : undefined;
     const items = entries.reverse().map(entry => mapItem(entry.item, entry.turnId, binding.cwd,
       entry.completedAtMs === null && entry.item.type !== 'userMessage', typeof entry.completedAtMs === 'number'));
-    return { items, olderCursor: next ?? null, ...(finalAnswerId ? { finalAnswerId } : {}) };
+    const times = new Map(entries.flatMap(entry => typeof entry.completedAtMs === 'number' ? [[entry.item.id, entry.completedAtMs] as const] : []));
+    return { items, olderCursor: next ?? null, ...(times.size ? { times } : {}), ...(finalAnswerId ? { finalAnswerId } : {}) };
   }
 
   async readImage(_binding: Binding, path: string): Promise<string> {

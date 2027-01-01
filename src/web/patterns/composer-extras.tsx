@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useId, useLayoutEffect, useRef, useState, type ComponentPropsWithRef } from 'react';
 import { Box, Database, Minimize2 } from 'lucide-react';
 import { Popover } from 'radix-ui';
+import { replaceQuery, slashAt } from './skill-query.ts';
 import './composer-extras.css';
 
 type Span = { start: number; end: number };
@@ -8,16 +9,6 @@ type SkillReference = Span & { id: string; label: string };
 type SkillOption = { id: string; name: string; label: string; description: string };
 type Picker = { load(signal: AbortSignal): Promise<readonly SkillOption[]>; format(label: string): string; limit: number };
 type TextareaProps = ComponentPropsWithRef<'textarea'>;
-
-function slashAt(text: string, cursor: number) {
-  const match = /(?:^|\s)\/([\p{L}\p{N}_.:-]*)$/u.exec(text.slice(0, cursor));
-  if (!match) return null;
-  const tail = /^[\p{L}\p{N}_.:-]*/u.exec(text.slice(cursor))?.[0] ?? '';
-  const end = cursor + tail.length;
-  if (text[end] === '/') return null;
-  const query = match[1] ?? '';
-  return { start: cursor - query.length - 1, end, query: query.toLowerCase() };
-}
 
 function moveSpans(spans: SkillReference[], { start, end }: Span, delta: number): SkillReference[] {
   return spans.flatMap(span => {
@@ -108,14 +99,11 @@ export function SkillEditor({ editor, spans = emptySpans, picker, compact, onEdi
     const command = 'command' in skill;
     if (command && compact?.blocked) return;
     const label = command ? skill.command : picker.format(skill.label);
-    const after = value.slice(slash.end);
-    const space = /^\s/u.test(after) ? '' : ' ';
-    const text = value.slice(0, slash.start) + label + space + after;
+    const { text, end, caret } = replaceQuery(value, slash, label);
     const retained = moveSpans(spans, slash, text.length - value.length);
     if (text.length > (editor.maxLength ?? 16000) || retained.length >= picker.limit) { setLimitReached(true); return; }
-    const end = slash.start + label.length;
     const next = command ? retained : [...retained, { id: skill.id, label: skill.label, start: slash.start, end }].sort((a, b) => a.start - b.start);
-    pendingCaret.current = end + (space || after.startsWith(' ') ? 1 : 0);
+    pendingCaret.current = caret;
     setCursor(null);
     onEdit(text, next);
   }

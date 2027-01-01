@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { ServerResponse } from 'node:http';
 import { z } from 'zod';
+import { bookmarkReceiptSchema, bookmarksSchema, bookmarkTextSchema, saveBookmarkSchema } from '../shared/bookmarks.ts';
 import { compactResponseSchema, forkPointsSchema, forksSchema } from '../shared/workbench.ts';
 import { attentionSchema, conversationManagementSchema, conversationSearchSchema, createConversationSchema, enqueueOperationSchema, forkConversationSchema, historyCursorSchema, historyPageSchema, identifierSchema, queueCommandSchema, storageSchema, workbenchConfigurationSchema,
   subagentHistorySchema, subagentIdSchema, subagentListSchema, subagentStopResponseSchema, answerRequestSchema, requestAnswerResponseSchema, requestIdSchema, conversationResponseSchema,
@@ -352,6 +353,27 @@ export function createWorkbenchHttp(workbench: Workbench, input: Partial<z.input
         const { id, answer } = parse(z.object({ id: z.uuid(), answer: z.uuid() }).strict(), request.params);
         parse(noQuery, request.body ?? {});
         return json(reply, requestAnswerResponseSchema.parse({ answer: await workbench.reconcileAnswer(id, answer) }));
+      });
+      privateApp.get('/bookmarks', async (request, reply) => {
+        const { beforeId } = parse(z.object({ beforeId: z.uuid().optional() }).strict(), request.query);
+        return json(reply, bookmarksSchema.parse(workbench.store.bookmarks.list(beforeId)));
+      });
+      privateApp.post('/conversations/:id/bookmarks', { bodyLimit: 128 * 1024 }, async (request, reply) => {
+        parse(noQuery, request.query);
+        const { id } = parse(uuidParams, request.params);
+        const saved = await workbench.saveBookmark(id, parse(saveBookmarkSchema, request.body));
+        return json(reply, bookmarkReceiptSchema.parse({ id: saved }));
+      });
+      privateApp.get('/bookmarks/:id', async (request, reply) => {
+        parse(noQuery, request.query);
+        const { id } = parse(uuidParams, request.params);
+        return json(reply, bookmarkTextSchema.parse({ text: await workbench.bookmarkText(id) }));
+      });
+      privateApp.post('/bookmarks/:id/remove', { bodyLimit: 4096 }, async (request, reply) => {
+        parse(noQuery, request.query); parse(noQuery, request.body);
+        const { id } = parse(uuidParams, request.params);
+        workbench.store.bookmarks.remove(id);
+        return json(reply, bookmarkReceiptSchema.parse({ id }));
       });
       privateApp.get('/conversations/:id/compact/:operationId', async (request, reply) => {
         parse(noQuery, request.query);

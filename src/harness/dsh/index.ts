@@ -546,7 +546,9 @@ export function createDshAdapter(options: { launchFile: string }): HarnessAdapte
       if (hasMore && (first === undefined || first === 0)) throw new HarnessError('DSH_HISTORY_NO_PROGRESS');
       if (events.some(event => event.seq > through) || new Set(events.map(event => event.seq)).size !== events.length) throw new HarnessError('DSH_HISTORY_INVALID');
       const next = hasMore ? Buffer.from(JSON.stringify({ session: binding.id, through, before: first, turn: turnBeforeFirst(events, outline) })).toString('base64url') : null;
-      return { items: historyItems(binding.id, events, activeTurn, outline, binding.cwd), olderCursor: next, ...(usage ? { usage } : {}) };
+      const times = new Map<string, number>();
+      const items = historyItems(binding.id, events, activeTurn, outline, binding.cwd, times);
+      return { items, olderCursor: next, ...(times.size ? { times } : {}), ...(usage ? { usage } : {}) };
     } catch (error) { throw nativeError(error); }
   }
 

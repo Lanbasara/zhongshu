@@ -154,6 +154,51 @@ async function fixture(t: TestContext, limits: Parameters<typeof createWorkbench
   };
 }
 
+test('bookmarks keep only a verified pointer, re-read the native reply, and disappear with its conversation', async t => {
+  const f = await fixture(t);
+  const id = f.seed();
+  const path = '/conversations/' + id + '/bookmarks';
+  const message: NativeItem = { id: 'original', kind: 'assistant', runId: 'source-run', status: 'completed', text: '下次只问这件事。' };
+  const newer: NativeItem[] = Array.from({ length: 63 }, (_, i) => ({ ...message, id: 'later-' + i, text: 'later' }));
+  f.setHistory([message, ...newer]);
+  const body = { itemId: message.id, role: message.kind, label: '继续核对', text: message.text };
+  const post = { method: 'POST', body };
+  assert.equal((await f.request('/bookmarks', { authenticated: false })).status, 401);
+  assert.equal((await f.request(path, { ...post, authenticated: false })).status, 401);
+  assert.equal((await f.request(path, { ...post, headers: { 'x-csrf-token': 'invalid' } })).status, 403);
+  assert.equal((await f.request(path, { ...post, body: { ...body, text: '部分' } })).status, 409);
+  assert.equal((await f.request(path, { ...post, body: { ...body, text: 'A'.repeat(16001) } })).status, 400);
+  assert.equal((await f.request(path, { ...post, body: { ...body, role: 'user' } })).status, 409);
+  const saved = await f.request(path, post);
+  assert.equal(saved.status, 200);
+  assert.deepEqual((await f.request(path, post)).body, saved.body);
+  const location = '/bookmarks/' + saved.body.id;
+  const list = await f.request('/bookmarks');
+  assert.equal(list.body.entries.length, 1);
+  assert.equal(list.body.entries[0].label, body.label);
+  assert.equal(list.body.entries[0].runId, message.runId);
+  assert.doesNotMatch(JSON.stringify(list.body), /下次只问|digest|native-binding|original/);
+  assert.doesNotMatch(JSON.stringify(f.db.prepare('SELECT * FROM workbench_bookmarks').all()), /下次只问/);
+  assert.equal((await f.request(location, { authenticated: false })).status, 401);
+  assert.equal((await f.request(location)).body.text, message.text);
+  f.setHistory([{ ...message, text: '内容已被替换' }]);
+  assert.equal((await f.request(location)).body.error, 'bookmark_changed');
+  f.setHistory([]);
+  assert.equal((await f.request(location)).body.error, 'bookmark_changed');
+  assert.equal((await f.request('/bookmarks')).body.entries.length, 1);
+  const remove = { method: 'POST', body: {} };
+  assert.equal((await f.request(location + '/remove', { ...remove, headers: { 'x-csrf-token': 'invalid' } })).status, 403);
+  assert.equal((await f.request(location + '/remove', remove)).status, 200);
+  assert.equal((await f.request(location)).status, 404);
+  assert.ok(f.store.getConversation(id));
+  f.setHistory([message]);
+  assert.equal((await f.request(path, post)).status, 200);
+  assert.deepEqual(f.submissions, []);
+  f.db.prepare('DELETE FROM workbench_conversations WHERE id=?').run(id);
+  assert.equal((await f.request('/bookmarks')).body.entries.length, 0);
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS total FROM workbench_bookmarks').get()!.total, 0);
+});
+
 test('manual compaction is a private, idempotent action on an idle conversation, never a prompt', async t => {
   const f = await fixture(t);
   const id = f.seed();

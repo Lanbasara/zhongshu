@@ -12,6 +12,7 @@
 | 工作区分组、侧栏调整、搜索与跳转、重命名、归档、删除、存储预算与未读同步 | [conversation-management](conversation-management.md)：M01–M10 | fixture、真实 Harness 与手机分支 |
 | 发送、接续、停止、排队与提前发送 | [execution](execution.md)：E01–E07 | fixture；原生轮次与接收语义需真实 Harness |
 | 刷新/关页/应用中断后恢复、草稿、连续回溯长历史与停机缺口 | [continuity](continuity.md)：R01–R07 | fixture；原生恢复与长历史需另跑真实分支 |
+| 留到下次、带到独立草稿、按需查回旧讨论与更正 | [recall](recall.md) H01–H05 | 浏览器和 fixture，原生技能与工具需独立授权的 Codex、DSH |
 | 完整图文对话、工具阅读、输入与引用、本轮文件、技能、用量、手动压缩、恢复接续 | [conversation-usability](conversation-usability.md)：U01–U16 | 两个真实 Harness、合成图片及工作区文件 |
 | 查看主 Agent 派生的子 Agent 与 DSH 团队，单独停止子 Agent | [subagents](subagents.md)：S01–S09 | fixture；原生派生、停止与团队需真实 Harness |
 | 工作区文件、只读 HTML、PDF、Excel、CSV 与条件保存 | [workspace-files](workspace-files.md) | 文档预览可用 fixture，执行与保存协调另需两个真实 Harness |

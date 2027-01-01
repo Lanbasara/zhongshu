@@ -58,6 +58,7 @@ async function main() {
     // The agent tool endpoint exists only where the operator configured it beside the native Hosts (ADR 0021).
     if (harnesses.agentTools) tools = createAgentTools({ token: harnesses.agentTools.token, port: harnesses.agentTools.port, version: metadata?.version ?? 'development', notify: (summary, file) => notifications.notify(summary, file),
       record: summary => automations!.results.record(summary),
+      ...(harnesses.agentTools.history ? { history: { workbench, grants: harnesses.agentTools.history } } : {}),
       routes: sichenRoutes({ operations: automations.operations, workbench, version: metadata?.version ?? 'development', ...(metadata?.revision ? { revision: metadata.revision } : {}) }),
       ...(harnesses.agentTools.browser ? { browser: true } : {}) });
     triggers = createPushTriggers({

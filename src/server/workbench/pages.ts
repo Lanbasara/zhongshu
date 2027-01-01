@@ -64,7 +64,7 @@ export function unwrapCursor(id: string, cursor: string): string {
 }
 
 /** One native page with visible content (or the beginning). An advancing cursor over hidden events is progress. */
-export async function readPage(conversation: Conversation, adapter: HarnessAdapter, cursor: string | undefined): Promise<HistoryPage> {
+export async function readPage(conversation: Conversation, adapter: HarnessAdapter, cursor: string | undefined, skipEmpty = EMPTY_PAGE_SKIP): Promise<HistoryPage> {
   const seen = new Set<string>();
   for (let skipped = 0; ; skipped++) {
     // A page too large to serialize is asked for again with fewer items from the same cursor.
@@ -76,7 +76,7 @@ export async function readPage(conversation: Conversation, adapter: HarnessAdapt
       if (pageBytes(page) <= HISTORY_PAGE_BYTES || limit === 1) break;
       limit = Math.ceil(limit / 2);
     }
-    if (page.items.length || !page.olderCursor || skipped >= EMPTY_PAGE_SKIP) return page;
+    if (page.items.length || !page.olderCursor || skipped >= skipEmpty) return page;
     if (seen.has(page.olderCursor)) throw new StoreError('history_no_progress', 502);
     seen.add(page.olderCursor); cursor = page.olderCursor;
   }

@@ -51,6 +51,22 @@ export class History {
     }
   }
 
+  /** Plain message text for explicit recall. Never materialize images, quoted data, skill instructions or tools. */
+  words(conversation: Conversation, item: NativeItem) {
+    if (item.status !== 'completed' || item.automation) return;
+    if (item.kind === 'assistant') {
+      if (item.runId && this.store.isScheduledRun(conversation.id, item.runId)) return;
+      return { text: item.text };
+    }
+    if (item.kind !== 'user' || !item.operationId || !z.uuid().safeParse(item.operationId).success) return;
+    const operation = this.store.getOperation(item.operationId);
+    if (operation?.type !== 'message' || operation.status !== 'accepted' || this.store.isScheduledOperation(operation.id)) return;
+    if (operation.conversationId === conversation.id) {
+      if (operation.runId && item.runId && operation.runId !== item.runId) return;
+    } else if (!this.inheritedOwner(conversation, item, operation)) return;
+    return { text: operation.payload.text, sentAt: operation.createdAt };
+  }
+
   /** The same receipt and resource checks apply to an arriving item and a re-read page. */
   annotateInput(conversation: Conversation, item: NativeItem): void {
     if (item.kind !== 'user' || !item.operationId || !z.uuid().safeParse(item.operationId).success) return;

@@ -32,6 +32,7 @@ import { createPush } from '../../src/server/push.ts';
 import { createHarnessAccounts } from '../../src/server/harness-accounts.ts';
 import { createAgentNotifications } from '../../src/server/agent-notifications.ts';
 import { createAutomations } from '../../src/server/automations.ts';
+import { createAgentTools } from '../../src/server/agent-tools.ts';
 import { itemSchema, stateSchema, subagentStatusSchema, teamSchema, usageSchema } from '../../src/shared/workbench.ts';
 import { writeReaderDocuments } from './reader-documents.ts';
 
@@ -43,6 +44,7 @@ const cliSchema = z.object({
     'turns','reject-fork','lose-fork','wait-for-approval','unverified-turn','interrupt']),
   root: z.string().min(1).max(4096).refine(isAbsolute),
   port: z.coerce.number().int().min(1024).max(65535).default(4391),
+  historyPort: z.coerce.number().int().min(1024).max(65535).optional(),
   title: z.string().min(1).max(200).optional(),
   count: z.coerce.number().int().min(1).max(200_000).default(650),
   chars: z.coerce.number().int().min(32).max(80_000).default(80),
@@ -80,9 +82,9 @@ function privateFile(path: string): void {
 }
 
 async function main() {
-  const args = parseArgs({ options: { root: { type: 'string' }, port: { type: 'string' }, title: { type: 'string' }, count: { type: 'string' }, chars: { type: 'string' }, 'storage-budget': { type: 'string' }, stepStatus: { type: 'string' }, empty: { type: 'boolean' }, documents: { type: 'boolean' }, help: { type: 'boolean' } }, allowPositionals: true, strict: true });
+  const args = parseArgs({ options: { root: { type: 'string' }, port: { type: 'string' }, historyPort: { type: 'string' }, title: { type: 'string' }, count: { type: 'string' }, chars: { type: 'string' }, 'storage-budget': { type: 'string' }, stepStatus: { type: 'string' }, empty: { type: 'boolean' }, documents: { type: 'boolean' }, help: { type: 'boolean' } }, allowPositionals: true, strict: true });
   if (args.values.help) {
-    console.log(`node test/support/feature-fixture.ts <${cliSchema.shape.command.options.join('|')}> --root ABSOLUTE_DIRECTORY [--port 4391] [--title TITLE] [--count 650 --chars 80] [--storage-budget 16GiB] [--stepStatus running|completed|failed|unknown] [--empty] [--documents]`);
+    console.log(`node test/support/feature-fixture.ts <${cliSchema.shape.command.options.join('|')}> --root ABSOLUTE_DIRECTORY [--port 4391] [--historyPort PORT] [--title TITLE] [--count 650 --chars 80] [--storage-budget 16GiB] [--stepStatus running|completed|failed|unknown] [--empty] [--documents]`);
     return;
   }
   if (args.positionals.length !== 1) throw new Error('one_command_required');
@@ -477,6 +479,12 @@ async function main() {
   const store = createWorkbenchStore(db, { onChange: event => transport?.changed(event), storageBudget: parseStorageBudget(input.storageBudget) });
   const adapters = new Map<HarnessId, HarnessAdapter>([['codex', adapter('codex')], ['dsh', adapter('dsh')]]);
   const workbench = new Workbench(store, workspaces, adapters, registry);
+  const historyKey = randomUUID();
+  const tools = input.historyPort ? createAgentTools({ token: randomUUID(), port: input.historyPort, version: 'fixture',
+    notify: () => ({ refused: 'offline' }), record: () => ({ refused: 'offline' }),
+    history: { workbench, grants: [{ workspaceId: 'a', token: historyKey }] } }) : undefined;
+  const historyFile = join(root, 'history-token');
+  let issued = false;
   transport = createWorkbenchHttp(workbench);
   const origin = 'http://127.0.0.1:' + input.port;
   // The same private routes as the product (main.ts), so every page loads. The stand-in Harnesses have no accounts,
@@ -493,6 +501,8 @@ async function main() {
     if (stopping) return; stopping = true;
     const timeout = setTimeout(() => process.exit(1), 10_000).unref();
     try {
+      await tools?.close();
+      if (issued) unlinkSync(historyFile);
       automations.close(); accounts.close(); push.close(); transport!.close(); await plugins.close(); await workbench.close(); await app?.close();
       db.close(); native.close(); unlinkSync(lock); clearTimeout(timeout); console.log(JSON.stringify({ event: 'stopped', pid: process.pid }));
     }
@@ -510,6 +520,11 @@ async function main() {
         await scope.register(automations.routes, { prefix: '/workbench' });
       } });
     await workbench.start(); accounts.start(); await automations.start();
+    if (tools) {
+      await tools.listen();
+      writeFileSync(historyFile, historyKey, { flag: 'wx', mode: 0o600 });
+      issued = true;
+    }
     await app.listen({ host: '127.0.0.1', port: input.port });
     console.log(JSON.stringify({ event: 'ready', mode: 'fixture', pid: process.pid, root, origin, revision: metadata.revision }));
   } catch (error) { await stop(); throw error; }
