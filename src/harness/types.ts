@@ -202,7 +202,23 @@ export type LoginStart =
 export type LoginCompletion = 'succeeded' | 'failed' | 'expired' | 'invalid';
 export type AccountEvent = { type: 'changed' } | { type: 'login'; loginId: string; success: boolean; reason?: string };
 
+/** Passive, newest page first. Only completed text and input identities, never tool payloads. */
+export type EvidenceMessage = {
+  id: string; runId: string; kind: 'user' | 'assistant'; text: string; operationId?: string;
+  time: number | null; seq?: number;
+};
+export type EvidencePage = {
+  messages: EvidenceMessage[]; compacted?: boolean; gap?: 'unknown_role' | 'incomplete';
+};
+export type ReadMeter = {
+  signal: AbortSignal;
+  /** Re-authorize immediately before issuing each RPC and account for the full reply frame. */
+  begin(): number;
+  received(bytes: number): void;
+};
+
 export interface HarnessAdapter {
+  evidence?(binding: Binding, meter: ReadMeter): AsyncIterable<EvidencePage>;
   readonly id: HarnessId;
   readonly earlyInput?: 'current' | 'soon';
   /**

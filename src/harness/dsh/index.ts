@@ -4,6 +4,7 @@ import type { CompactResult, QueueDelivery, RequestAnswer, TeamView } from '../.
 import { subagentIdSchema, subagentLimit } from '../../shared/workbench.ts';
 import { canCompact, HarnessError } from '../types.ts';
 import type { Binding, Catalog, Configuration, HarnessAdapter, HarnessInput, HistoryPage, LoginCompletion, LoginStart, NativeAccount, NativeChange, NativeItem, NativeRequest, NativeState, NativeSubagent, Receipt, SubagentHistory, SubagentSnapshot } from '../types.ts';
+import { dshEvidence } from './evidence.ts';
 import { Connection, NativeRejection, readLaunchFile, type Interaction } from './connection.ts';
 import { dshAutomations } from './automations.ts';
 import { parseInteraction, requestKey, toolCommand, type Parsed } from './requests.ts';
@@ -186,13 +187,16 @@ export function createDshAdapter(options: { launchFile: string }): HarnessAdapte
   const remember = (binding: Binding, value: NativeState): NativeState => { lastStates.delete(binding.id); lastStates.set(binding.id, value); if (lastStates.size > 128) { const oldest = lastStates.keys().next().value; if (oldest) lastStates.delete(oldest); } return value; };
   const disconnectedState = (binding: Binding): NativeState => ({ ...unknown(), pendingInputs: lastStates.get(binding.id)?.pendingInputs ?? 0 });
 
-  async function snapshot(binding: Binding, limit = 30, activate = true): Promise<Snapshot> {
+  async function snapshot(binding: Binding, limit = 30, activate = true, meter?: import('../types.ts').ReadMeter): Promise<Snapshot> {
     checkBinding(binding);
     return new Promise<Snapshot>((resolve, reject) => {
       let cancel: (() => void) | undefined; let settled = false;
-      const finish = (error?: unknown, value?: Snapshot) => { if (settled) return; settled = true; clearTimeout(timer); cancel?.(); if (error) reject(nativeError(error)); else if (value) resolve(value); };
+      const finish = (error?: unknown, value?: Snapshot) => { if (settled) return; settled = true; clearTimeout(timer); meter?.signal.removeEventListener('abort', abort); cancel?.(); if (error) reject(nativeError(error)); else if (value) resolve(value); };
       const timer = setTimeout(() => finish(new HarnessError('DSH_SNAPSHOT_TIMEOUT')), 15000);
+      const abort = () => finish(new HarnessError('DSH_SNAPSHOT_TIMEOUT'));
+      meter?.signal.addEventListener('abort', abort, { once: true });
       void connection.follow(request(binding, { maxMessages: limit, assistantStream: true, activate }), {
+        meter,
         item(value) { if (settled) return; try { const parsed = snapshotSchema.parse(value); if (parsed.header.id !== binding.id || parsed.header.cwd !== binding.cwd) throw new HarnessError('DSH_BINDING_MISMATCH'); finish(undefined, parsed); } catch (error) { finish(error); } },
         failed: finish,
       }).then(stop => { cancel = stop; if (settled) stop(); }).catch(finish);
@@ -872,7 +876,9 @@ export function createDshAdapter(options: { launchFile: string }): HarnessAdapte
       const selected = selectedModel(configuration);
       return { ...configuration, modelId: modelId({ provider: selected.provider, model: selected.model }),
         ...(selected.reasoningEffort === undefined ? {} : { reasoningEffort: selected.reasoningEffort }) };
-    }, prepareDraft, skills: async binding => skillOptions(await skillCatalog(binding)), create, fork, forkPoints, finishFork: setupFork, state, history, submit, submitQueued: submit, readImage, reconcile, stop, watch,
+    }, prepareDraft, skills: async binding => skillOptions(await skillCatalog(binding)), create, fork, forkPoints, finishFork: setupFork, state, history,
+    evidence: (binding, meter) => dshEvidence(connection, checkBinding(binding), meter, () => snapshot(binding, 1, false, meter)),
+    submit, submitQueued: submit, readImage, reconcile, stop, watch,
     subagents, subagentHistory, observeSubagent, stopSubagent, requests, answer, automations: schedules,
     async close() { closed = true; for (const dispose of [...subscriptions]) dispose(); lastStates.clear(); interactions.clear(); await connection.close(); } };
 }

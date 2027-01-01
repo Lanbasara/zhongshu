@@ -1,0 +1,255 @@
+import { randomBytes } from 'node:crypto';
+import { errorReply, fail, failure, renderHistory, request, type Location, type Query, type Reply, type Row } from './contract.ts';
+import { epoch, Scope, type Archive, type Bound, type Dependencies } from './scope.ts';
+import { scan, ScanBudget, type Point, type Scan } from './scan.ts';
+import { Window, type Progress, type Selection } from './window.ts';
+
+export { renderHistory, type Location, type Reply } from './contract.ts';
+
+type Target = { c: Bound; source?: Location; cut?: string };
+type Page = Progress & {
+  q: Query; scenes: Bound[]; index: number; cut?: string; clipped?: boolean; matched: boolean; incomplete: boolean;
+};
+const handle = () => randomBytes(12).toString('base64url');
+const day = 86_400_000;
+const cost = (r: Reply) => {
+  const json = JSON.stringify(r), text = renderHistory(r);
+  return { chars: Math.max([...json].length,[...text].length), bytes: Math.max(Buffer.byteLength(json),Buffer.byteLength(text)) };
+};
+function nextStep(r: Reply) {
+  if (r.cursor) return 'more ' + r.cursor;
+  const item = r.items[0];
+  if (!item) return '核对范围、写法和缺口';
+  if (r.action === 'list' || r.action === 'trace') return 'locate ' + item.at;
+  return (item.truncated ? 'read ' : r.action === 'after' ? 'around ' : 'after ') + item.at;
+}
+
+/** One trusted server investigation. No HTTP/tool entry, global result cache or persisted cursor. */
+export class HistoryInvestigation {
+  private readonly scope: Scope;
+  private readonly targets = new Map<string,Target>();
+  private readonly pages = new Map<string,Page>();
+  private readonly spent = { calls:0, bytes:0, scenes:0, ms:0, chars:0, output:0, requests:0 };
+  private readonly now: () => number;
+  private readonly offset: number;
+  private last = performance.now();
+  private busy = false;
+  private closed = false;
+
+  constructor(deps: Dependencies, options: { archive?: Archive; now?: () => number; utcOffsetMinutes?: number } = {}) {
+    this.scope = new Scope(deps, options.archive ?? 'active');
+    this.now = options.now ?? Date.now;
+    this.offset = options.utcOffsetMinutes ?? 0;
+  }
+  close() { this.closed = true; this.targets.clear(); this.pages.clear(); }
+  private check() {
+    if (this.closed || performance.now() - this.last >= 600_000) { this.close(); fail('expired'); }
+    return this.scope.workspace();
+  }
+  private target(at: string) {
+    const target = this.targets.get(at);
+    if (!target) fail('denied');
+    this.scope.check(target.c);
+    return target;
+  }
+  /** Server-side handoff only. A cursor or directory entry is not a source. */
+  location(at: string): Location | undefined {
+    try {
+      this.check();
+      const source = this.target(at).source;
+      return source && { ...source };
+    } catch { return; }
+  }
+  private remember(c: Bound, point?: Point, cut?: string) {
+    const at = handle();
+    this.targets.set(at, { c, source:point?.source, cut });
+    return at;
+  }
+
+  private open(q: Query): Page {
+    const scope = this.scope;
+    const workspace = this.check().id;
+    const start = { q, skip:0, offset:0, index:0, matched:false, incomplete:false };
+    if (q.action === 'list' || q.action === 'find') {
+      const now = this.now();
+      const shift = this.offset*60_000;
+      const until = q.until ?? now+1;
+      const from = q.from ?? (Math.floor((until-1 + shift)/day)-6)*day-shift;
+      if (from >= until || until > now+1 || until-from > 31*day) fail('invalid');
+      const rows = scope.deps.store.historyScope(workspace,from,until,scope.archive === 'include' ? undefined : scope.archive === 'only');
+      const scenes = rows.slice(0,100).filter((c): c is Bound => scope.allowed(c));
+      return { ...start, q:{...q,from,until}, scenes, clipped:rows.length > 100 };
+    }
+    if (q.action === 'reopen') {
+      if (q.source.workspace !== workspace) fail('denied');
+      const c = scope.get(q.source.conversation);
+      if (c.binding.id !== q.source.binding || c.harnessId !== q.source.harness) fail('denied');
+      if (q.source.epoch !== epoch) fail('source_unverifiable');
+      return { ...start, scenes:[c] };
+    }
+    const { c, source, cut } = this.target(q.at);
+    if (!source && q.action !== 'locate' && q.action !== 'trace') fail('invalid');
+    if (q.action !== 'trace') return { ...start, scenes:[c], cut };
+    const forks = scope.deps.store.directForks(c.id);
+    const parent = c.fork && scope.deps.store.getConversation(c.fork.sourceId);
+    const edges = [parent ?? null,...forks.conversations].filter((edge): edge is Bound => scope.allowed(edge));
+    return { ...start, scenes:[c,...edges], clipped:!!forks.next, cut };
+  }
+
+  async run(input: unknown): Promise<Reply> {
+    if (this.busy) return errorReply('busy');
+    this.busy = true;
+    let budget: ScanBudget | undefined;
+    try {
+      this.check();
+      const parsed = request.safeParse(input);
+      if (!parsed.success || Buffer.byteLength(JSON.stringify(parsed.data)) > 4096) fail('invalid');
+      const s = this.spent;
+      if (s.requests >= 12 || s.chars >= 6000 || s.output >= 24*1024 || s.calls >= 120 || s.bytes >= 24*1024**2 || s.ms >= 30_000 || s.scenes >= 48)
+        fail('budget');
+      const q = parsed.data;
+      const page = q.action === 'more' ? this.pages.get(q.cursor) : this.open(q);
+      if (!page) fail('expired');
+      if (q.action === 'more') this.pages.delete(q.cursor);
+      s.requests++;
+      budget = new ScanBudget(this.scope,s);
+      const result = await this.execute(page,budget);
+      this.check();
+      for (const c of budget.dependencies.values()) this.scope.check(c);
+      const used = cost(result);
+      if (!this.fits(used)) fail('budget');
+      s.chars += used.chars; s.output += used.bytes;
+      return result;
+    } catch (error) {
+      const code = failure(error);
+      if (code === 'caller_unbound' || code === 'denied' || code === 'budget') this.close();
+      return errorReply(code);
+    } finally {
+      if (budget) {
+        const s = this.spent;
+        s.calls += budget.calls; s.bytes += budget.bytes; s.scenes += budget.scenes;
+        s.ms += performance.now()-budget.start;
+      }
+      this.last = performance.now();
+      this.busy = false;
+    }
+  }
+  private fits(size: {chars:number;bytes:number}) {
+    return size.chars <= Math.min(1600,6000-this.spent.chars) && size.bytes <= Math.min(8192,24*1024-this.spent.output);
+  }
+
+  private async execute(page: Page, budget: ScanBudget): Promise<Reply> {
+    const { q, scenes } = page;
+    const scope = this.scope;
+    const anchor = q.action === 'reopen' ? q.source : 'at' in q ? this.target(q.at).source : undefined;
+    const limit = 'limit' in q ? q.limit : 7;
+    const cursor = handle();
+    const coverage: NonNullable<Reply['coverage']> = { scanned:0, pending:0, complete:false, gaps:[] };
+    const r: Reply = { v:1, action:q.action, status:'partial', items:[], coverage,
+      scope:{workspace:this.check().id,archive:scope.archive,...('from' in q ? {from:q.from,until:q.until} : {})},
+      stop:[], next:'' };
+    const seen = new Map<string,string>();
+    const contents = new Map<string,string>();
+    let attempted = false;
+    const summarize = (more: boolean) => {
+      const s = this.spent;
+      const ms = Math.ceil(performance.now()-budget.start);
+      const available = s.requests < 12 && s.calls+budget.calls < 120 && s.scenes+budget.scenes < 48 &&
+        s.ms+ms < 30_000 && s.bytes+budget.bytes < 24*1024**2;
+      r.budget = { calls:budget.calls, bytes:budget.bytes, ms, remaining:12-s.requests,
+        totalCalls:s.calls+budget.calls,totalBytes:s.bytes+budget.bytes };
+      r.cursor = more && available ? cursor : undefined;
+      coverage.pending = scenes.length-page.index;
+      coverage.complete = !more && !page.incomplete && !page.clipped;
+      r.stop = [...new Set(coverage.gaps.map(g=>g.code))];
+      if (page.clipped) r.stop.push('directory_limit');
+      if (more) r.stop.push(available ? 'page_limit' : 'budget');
+      if (page.incomplete && !r.stop.length) r.stop.push('earlier_gap');
+      if (!r.stop.length) r.stop.push('end');
+      if ('terms' in q) r.terms = { tried:attempted ? q.terms : [], untried:attempted ? [] : q.terms };
+      r.status = !coverage.complete ? 'partial' : 'terms' in q && !page.matched ? 'no_match' : 'ok';
+      r.next = nextStep(r);
+    };
+    const append = (row: Row, split = false): boolean => {
+      r.items.push(row);
+      summarize(true);
+      if (this.fits(cost(r))) return true;
+      if (split && row.text && row.span) {
+        const chars = [...row.text];
+        let low = 0, high = chars.length;
+        row.truncated = true;
+        while (low < high) {
+          const n = Math.ceil((low+high)/2);
+          row.text = chars.slice(0,n).join(''); row.span[1] = row.span[0]! + n;
+          if (this.fits(cost(r))) low = n; else high = n-1;
+        }
+        if (low > 0) { row.text = chars.slice(0,low).join(''); row.span[1] = row.span[0]! + low; return true; }
+      }
+      r.items.pop();
+      return false;
+    };
+    const emit = (c: Bound, scan: Scan, selected: Selection) => {
+      const {point,...excerpt} = selected;
+      const prior = seen.get(point.identity);
+      if (q.action === 'find' && prior) return true;
+      const at = this.remember(c,point,scan.cut);
+      const row: Row = { at,conversation:c.id, host:c.harnessId, archived:c.archived, ...excerpt, role:point.source.role,
+        time:point.source.time, inherited:point.inherited || undefined, compacted:scan.compacted || undefined,
+        possibleDuplicate:contents.get(point.content) };
+      const read = q.action === 'read' || q.action === 'reopen';
+      if (!append(row,read)) return false;
+      seen.set(point.identity,at); contents.set(point.content,at);
+      if (read && row.truncated) { page.offset = row.span![1]!; return false; }
+      page.offset = 0;
+      return true;
+    };
+
+    outer: while (page.index < scenes.length && r.items.length < limit) {
+      const c = scenes[page.index]!;
+      scope.check(c);
+      const base = {conversation:c.id,host:c.harnessId,archived:c.archived};
+      if (q.action === 'list') {
+        budget.dependencies.set(c.id,c);
+        const title = [...c.title];
+        if (!append({...base,at:this.remember(c),title:title.slice(0,40).join(''),truncated:title.length>40,activity:c.lastActivityAt})) break;
+        coverage.scanned++; page.index++; continue;
+      }
+      const window = new Window(q,page,page.index === 0 ? anchor : undefined);
+      try {
+        const result = await scan(budget,c,window.visit);
+        if (page.index === 0 && page.cut && page.cut !== result.cut)
+          fail(result.compacted ? 'compacted_no_original' : 'source_changed');
+        const selection = window.finish(result);
+        if (q.action !== 'find' && q.action !== 'trace') page.cut = result.cut;
+        attempted = true;
+        coverage.scanned++;
+        for (const code of result.gaps) { coverage.gaps.push({conversation:c.id,code}); page.incomplete = true; }
+        if (q.action === 'trace') {
+          const relation = page.index === 0 ? 'self' : scenes[0]!.fork?.sourceId === c.id ? 'parent' : 'child';
+          if (!append({...base, relation, at:this.remember(c,undefined,result.cut), compacted:result.compacted,
+            boundary:result.boundary && this.remember(c,result.boundary,result.cut),newMessages:result.newMessages})) break;
+        } else {
+          for (const selected of selection.rows) {
+            if (!emit(c,result,selected)) break outer;
+            page.matched = true;
+            if (q.action !== 'find') page.skip++;
+          }
+          if (selection.more) break;
+        }
+        page.index++;
+      } catch (error) {
+        const code = failure(error);
+        if (code === 'denied' || code === 'caller_unbound') throw error;
+        if (code === 'read_limit' && coverage.scanned) break;
+        coverage.gaps.push({conversation:c.id,code}); page.incomplete = true; page.index++;
+        if (code === 'timeout' || code === 'oversize' || code === 'read_limit') break;
+      }
+    }
+    summarize(page.index < scenes.length);
+    if (r.cursor) {
+      if (r.items.length === 0 && !coverage.scanned && !coverage.gaps.length) fail('budget');
+      this.pages.set(cursor,page);
+    }
+    return r;
+  }
+}

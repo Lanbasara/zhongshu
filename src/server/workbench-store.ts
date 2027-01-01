@@ -82,6 +82,8 @@ export interface WorkbenchStore {
   adoptConversation(input: { id: string; harnessId: HarnessId; workspaceId: string; cwd: string; title: string; configuration: Configuration; binding: Binding; automationId: string }): Conversation;
   /** The conversation bound to a native session, if Zhongshu knows it. */
   conversationForNative(harnessId: HarnessId, nativeId: string): Conversation | null;
+  uniqueBinding(harnessId: HarnessId, nativeId: string, conversationId: string): boolean;
+  historyScope(workspace: string, from: number, until: number, archived?: boolean): Conversation[];
   /** Automations that own at least one adopted conversation. */
   automationOwners(): string[];
   /** One automation's run count and newest conversation, without loading its whole history (ADR 0025). */
@@ -520,6 +522,16 @@ export function createWorkbenchStore(db: DatabaseSync, options: { now?: () => nu
         changed(input.id);
         return requireConversation(input.id);
       });
+    },
+    uniqueBinding(harnessId, nativeId, conversationId) {
+      const rows = db.prepare("SELECT id FROM workbench_conversations WHERE harness_id=? AND json_extract(binding_json,'$.id')=? LIMIT 2")
+        .all(harnessId, nativeId);
+      return rows.length === 1 && rows[0]?.id === conversationId;
+    },
+    historyScope(workspace, from, until, archived) {
+      const group = archived === undefined ? null : Number(archived);
+      return db.prepare("SELECT * FROM workbench_conversations WHERE workspace_id=? AND last_activity_at>=? AND last_activity_at<? AND (? IS NULL OR archived=?) AND binding_json IS NOT NULL AND fork_pending=0 ORDER BY last_activity_at DESC,id DESC LIMIT 101")
+        .all(workspace, from, until, group, group).map(conversationFromRow);
     },
     conversationForNative(harnessId, nativeId) {
       parse(z.enum(['codex', 'dsh']), harnessId); parse(z.string().min(1).max(240), nativeId);

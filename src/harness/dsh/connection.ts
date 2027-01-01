@@ -4,7 +4,7 @@ import { lstat, open, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, join, basename } from 'node:path';
 import WebSocket from 'ws';
 import { z } from 'zod';
-import { HarnessError } from '../types.ts';
+import { HarnessError, type ReadMeter } from '../types.ts';
 
 // The operator owns the launch file. The browser never supplies a URL or sees its token.
 // Plain HTTP is allowed only for the native Host's loopback transport, never a remote origin.
@@ -14,7 +14,7 @@ const code = z.string().regex(/^[a-zA-Z0-9_/-]{1,120}$/);
 const responseSchema = z.object({ type: z.literal('server-response'), rpcId: z.string(), result: z.discriminatedUnion('ok', [z.object({ ok: z.literal(true), value: z.unknown().optional() }), z.object({ ok: z.literal(false), error: z.object({ code }) })]) });
 const frameSchema = z.object({ type: z.enum(['item', 'error', 'end']), streamId: z.string().max(200), value: z.unknown().optional(), error: z.object({ code }).optional() });
 export class NativeRejection extends HarnessError {}
-type Stream = { item: (value: unknown) => void; failed: (error: HarnessError) => void };
+type Stream = { meter?: ReadMeter; item: (value: unknown) => void; failed: (error: HarnessError) => void };
 /** A request the Host forwards to answering clients (ADR 0016). `agentId` is the asking session. */
 export type Interaction = { eventId: string; event: string; agentId: string; request: unknown };
 /** Receives forwarded interactions. `reset` means every forwarded request of the old connection is void; the Host replays open ones. */
@@ -49,12 +49,13 @@ export async function readLaunchFile(path: string): Promise<URL> {
   } catch { throw new HarnessError('DSH_LAUNCH_FILE_INVALID'); }
 }
 
-async function jsonBody(response: Response): Promise<unknown> {
+async function jsonBody(response: Response, meter?: ReadMeter): Promise<unknown> {
   const reader = response.body?.getReader();
   if (!reader) throw new HarnessError('DSH_RESPONSE_INVALID');
   const chunks: Uint8Array[] = []; let bytes = 0;
   try {
-    while (true) { const part = await reader.read(); if (part.done) break; bytes += part.value.byteLength; if (bytes > MAX_BODY) { await reader.cancel(); throw new HarnessError('DSH_RESPONSE_TOO_LARGE'); } chunks.push(part.value); }
+    while (true) { const part = await reader.read(); if (part.done) break; try { meter?.received(part.value.byteLength); } catch (error) { await reader.cancel(); throw error; }
+      bytes += part.value.byteLength; if (bytes > MAX_BODY) { await reader.cancel(); throw new HarnessError('DSH_RESPONSE_TOO_LARGE'); } chunks.push(part.value); }
     const body = Buffer.concat(chunks);
     const contentType = response.headers.get('content-type') ?? '';
     if (contentType.startsWith('multipart/form-data;')) {
@@ -84,6 +85,8 @@ export class Connection {
   /** This client's identity on the current `$events` stream; answers must name it. */
   private clientId: string | undefined;
   constructor(launchFile: string, sink?: InteractionSink) { this.launchFile = launchFile; this.sink = sink; }
+
+  get generation(): object | undefined { return this.socket; }
 
   async ready(): Promise<void> {
     if (this.closed) throw new HarnessError('DSH_ADAPTER_CLOSED');
@@ -115,6 +118,8 @@ export class Connection {
           const frame = frameSchema.parse(JSON.parse(bytes.toString()));
           const stream = this.streams.get(frame.streamId);
           if (!stream) return;
+          try { stream.meter?.received(Buffer.byteLength(bytes.toString())); }
+          catch (error) { stream.failed(error as HarnessError); return; }
           if (frame.type === 'item') stream.item(frame.value);
           else { this.streams.delete(frame.streamId); stream.failed(new HarnessError(frame.type === 'error' ? 'DSH_STREAM_REJECTED' : 'DSH_STREAM_ENDED')); }
         } catch { socket.terminate(); }
@@ -162,18 +167,20 @@ export class Connection {
     for (const listener of listeners) listener.failed(new HarnessError('DSH_DISCONNECTED'));
   }
 
-  async call(endpoint: string, args: Record<string, unknown> = {}, timeout = 15_000): Promise<unknown> {
+  async call(endpoint: string, args: Record<string, unknown> = {}, timeout = 15_000, meter?: ReadMeter): Promise<unknown> {
     await this.ready();
     if (!/^(?:[A-Za-z][A-Za-z0-9]*|\$events)\/[A-Za-z][A-Za-z0-9]*$/.test(endpoint)) throw new HarnessError('DSH_ENDPOINT_INVALID');
     if (this.requests.size >= 32) throw new HarnessError('DSH_REQUEST_LIMIT');
+    if (meter) timeout = meter.begin();
     const controller = new AbortController(); this.requests.add(controller);
+    const signal = meter ? AbortSignal.any([controller.signal, meter.signal]) : controller.signal;
     const timer = setTimeout(() => controller.abort(), timeout);
     try {
       const rpcId = randomUUID(); const body = JSON.stringify({ type: 'client-request', rpcId, method: endpoint, payload: { args } });
       if (Buffer.byteLength(body) > 12 * 1024 * 1024) throw new HarnessError('DSH_REQUEST_TOO_LARGE');
-      const response = await fetch(`${this.origin}/api/${endpoint}`, { method: 'POST', headers: { Cookie: this.cookie, 'Content-Type': 'application/json' }, body, redirect: 'manual', signal: controller.signal });
+      const response = await fetch(`${this.origin}/api/${endpoint}`, { method: 'POST', headers: { Cookie: this.cookie, 'Content-Type': 'application/json' }, body, redirect: 'manual', signal });
       if (!response.ok) throw new HarnessError('DSH_RPC_UNAVAILABLE');
-      const parsed = responseSchema.parse(await jsonBody(response));
+      const parsed = responseSchema.parse(await jsonBody(response, meter));
       if (parsed.rpcId !== rpcId) throw new HarnessError('DSH_RESPONSE_INVALID');
       if (!parsed.result.ok) throw new NativeRejection(`DSH_NATIVE_${parsed.result.error.code}`);
       return parsed.result.value;
@@ -186,6 +193,7 @@ export class Connection {
     if (this.streams.size >= 32) throw new HarnessError('DSH_STREAM_LIMIT');
     const socket = this.socket;
     if (!socket || socket.readyState !== WebSocket.OPEN) throw new HarnessError('DSH_DISCONNECTED');
+    stream.meter?.begin();
     const streamId = randomUUID(); this.streams.set(streamId, stream);
     socket.send(JSON.stringify({ type: 'open', streamId, endpoint: 'session/follow', payload: { args } }));
     return () => { this.streams.delete(streamId); if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'cancel', streamId })); };

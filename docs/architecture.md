@@ -221,3 +221,13 @@ Codex 最新页末尾有明确完成的最终答复时，适配器在内部标�
 | 数据 | Store 只记录持久变更提示、每段对话的原生最新页标记（迁移 21，[ADR 0019](adr/0019-live-deltas-and-pure-reads.md)）与本轮文件路径；实时增长不落盘；原正文投影表已由迁移 16 删除。[存储预算](../src/server/storage.ts)按数据库在用页面计量，达到预算拒绝上传与新建对话，原生图片副本可淘汰 |
 | 接口 | 快照返回最新页、实时条目、`olderCursor` 与可选 `error`；`GET /conversations/:id/state` 只返回状态部分，不含历史；`GET /conversations/:id/history?cursor=` 返回一页；`GET /storage`、`POST /storage/clear-cache` 提供用量与缓存清理 |
 | 界面 | [历史窗口](../src/web/history-window.ts)按页组成窗口（≤500 条/8 MiB），每页记住读回它的游标；向上超出时最新端的页带游标离开，向下逐页读回，最后拼回最新页。[工作台](../src/web/workbench.tsx)滚动到两端时自动读取，并以首个可见条目固定阅读位置；[存储入口](../src/web/storage-status.tsx)显示用量与清理 |
+
+## 服务端历史查证
+
+[服务端调查](../src/server/history/index.ts)只接收内部绑定的单工作区和主体。授权回调在受信服务内提供，禁止从请求、cwd、环境变量、共享工具令牌或原生 ID 构造。实例由本次注入的登记库、操作库与两端连接决定。工作区移除、目录身份变化、绑定不唯一、删除中或未确认分叉均不能取证。UI 的移除后历史展示权限不在这里沿用。没有 Agent 调用身份或操作系统级隔离保证。
+
+[Codex](../src/harness/codex/evidence.ts) 读指定线程的元数据与条目页。[DSH](../src/harness/dsh/evidence.ts) 使用目标版本的被动快照与固定切点的 events。两端都在已授权单场内逐页查字面词，避免跨目录搜索和分词漏检。只取能够与已接受操作对上的可见用户正文、已完成助手文字，排除投递与工具事件。按产品分叉边比对继承前缀。只引用仍可读的原件，压缩标记不代表模型还能看见原件。遵循 [ADR 0014](adr/0014-native-history-source.md)，不写正文索引、资源、查询或响应日志。
+
+[契约](../src/server/history/contract.ts)中时间为 Unix 毫秒，消息时间来自 Codex 条目完成时间或 DSH 事件时间，未知为 null。活动窗默认含今天在内七天，默认 UTC，服务端可给固定分钟偏移，from 含、until 不含，最多 31 天。一次查一个归档组或显式 include。at 与单次翻页 cursor 限当前调查，闲置十分钟失效。调用方用完须 close。可序列化位置绑定工作区、场、原生绑定、轮与条目（DSH 为事件序号）、角色、时间和内容版本。重开一定重新授权并回源。版本使用进程内随机密钥的 HMAC-SHA-256 比对，进程更换后 source_unverifiable，不能依此承诺跨重启的书签复核。未决定长期保存正文校验值或密钥。
+
+验收入口见 [M11](features/conversation-management.md#m11-在受信服务内查证历史原话)。

@@ -2,6 +2,7 @@ import { basename, isAbsolute, normalize } from 'node:path';
 import { z } from 'zod';
 import { canCompact, HarnessError } from '../types.ts';
 import type { AccountEvent, Binding, Catalog, Configuration, HarnessAdapter, LoginStart, HarnessInput, NativeAccount, HistoryPage, NativeChange, NativeItem, NativeRequest, NativeState, NativeSubagent, Receipt, SubagentHistory, SubagentSnapshot } from '../types.ts';
+import { codexEvidence } from './evidence.ts';
 import { CodexRpc, RpcError, type ServerRequest } from './rpc.ts';
 import { answerableMethods, parseServerRequest, type Parsed } from './requests.ts';
 import { imageSchema, inputFields } from '../../shared/content.ts';
@@ -602,6 +603,10 @@ class CodexAdapter implements HarnessAdapter {
       return { ...common, status: 'idle' };
     } catch (error) { return unknownState(reason(error)); }
     finally { await this.release(binding.id); }
+  }
+
+  evidence(input: Binding, meter: import('../types.ts').ReadMeter) {
+    return codexEvidence(this.rpc, bindingSchema.parse(input), meter);
   }
 
   async history(input: Binding, olderCursor?: string, limit = 50): Promise<HistoryPage> {

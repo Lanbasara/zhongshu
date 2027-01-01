@@ -2,7 +2,7 @@ import { isAbsolute, normalize } from 'node:path';
 import { connect as connectUnixSocket } from 'node:net';
 import WebSocket from 'ws';
 import { z } from 'zod';
-import { HarnessError } from '../types.ts';
+import { HarnessError, type ReadMeter } from '../types.ts';
 
 const envelope = z.object({
   id: z.union([z.string().max(256), z.number().int()]).optional(),
@@ -37,7 +37,7 @@ export class CodexRpc {
   private connecting: Promise<void> | undefined;
   private permanentlyClosed = false;
   private sequence = 0;
-  private pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void; timer: NodeJS.Timeout; deleteThreadId?: string }>();
+  private pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void; timer: NodeJS.Timeout; meter?: ReadMeter; deleteThreadId?: string }>();
   private heartbeat: NodeJS.Timeout | undefined;
   private awaitingPong = false;
   private home: string | undefined;
@@ -114,6 +114,8 @@ export class CodexRpc {
           const request = this.pending.get(data.id);
           if (!request) return;
           this.pending.delete(data.id); clearTimeout(request.timer);
+          try { request.meter?.received(buffer.byteLength); }
+          catch (error) { request.reject(error as Error); return; }
           if (data.error) request.reject(new RpcError('codex_native_error', data.error.code,
             data.error.code === -32600 && request.deleteThreadId && data.error.message === `thread not found: ${request.deleteThreadId}`
               ? 'deleted_thread_absent'
@@ -152,8 +154,8 @@ export class CodexRpc {
   }
 
   /** Used when the caller must fence a request to an already verified connection. */
-  requestConnected(method: string, params: unknown): Promise<unknown> {
-    return this.send(method, params);
+  requestConnected(method: string, params: unknown, meter?: ReadMeter): Promise<unknown> {
+    return this.send(method, params, meter);
   }
 
   get connection(): number { return this.connected ? this.generation : -1; }
@@ -170,7 +172,7 @@ export class CodexRpc {
     return new Promise((resolve, reject) => ws.send(payload, error => error ? reject(new RpcError('codex_send_failed')) : resolve()));
   }
 
-  private send(method: string, params: unknown): Promise<unknown> {
+  private send(method: string, params: unknown, meter?: ReadMeter): Promise<unknown> {
     const ws = this.socket;
     if (!ws || ws.readyState !== WebSocket.OPEN) return Promise.reject(new RpcError('codex_disconnected'));
     if (this.pending.size >= MAX_PENDING) return Promise.reject(new RpcError('codex_request_limit'));
@@ -181,9 +183,9 @@ export class CodexRpc {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new RpcError('codex_request_timeout'));
-      }, 20_000);
+      }, meter?.begin() ?? 20_000);
       const deletion = method === 'thread/delete' ? z.object({ threadId: z.string().min(1).max(512) }).safeParse(params) : undefined;
-      this.pending.set(id, { resolve, reject, timer, ...(deletion?.success ? { deleteThreadId: deletion.data.threadId } : {}) });
+      this.pending.set(id, { resolve, reject, timer, meter, ...(deletion?.success ? { deleteThreadId: deletion.data.threadId } : {}) });
       ws.send(payload, error => {
         if (!error) return;
         const request = this.pending.get(id);
