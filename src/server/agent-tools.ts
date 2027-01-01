@@ -43,16 +43,21 @@ export const BROWSER_INSTRUCTIONS = 'Browser: use the shell command `chrome-devt
   + 'pass its page id to every page command, and `close_page <id>` when done. If both windows are busy the command waits its turn.';
 /** Shared scheduling entry and task-authoring guidance for both Powers (ADR 0022, ADR 0026). */
 export const SICHEN_INSTRUCTIONS = 'Scheduled tasks and calendar entries: use the shell command `sichen` (run `sichen --help` first). '
-  + 'Write times as dates and clock times, e.g. `sichen schedule add "资料复核" --at "2026-11-10 15:10" --to here --prompt "…"` or '
-  + '`--every 工作日 --time 14:45 --until 2027-01-31`. `--to here` returns results to this conversation. '
-  + 'It checks the rule and prints the next runs; do not write RRULE text or timeline JSON by hand. '
-  + 'When creating or editing a task, write its prompt for the future run: state the purpose and necessary background. '
+  + 'Never schedule a model run for a reminder alone. For a requested calendar entry use `timeline add` (no model at the due time, no push). '
+  + 'Use dates and clock times, never handwrite RRULE or timeline JSON. '
+  + '`schedule add` starts a model run when due. `--to here` runs in this conversation with its permissions and possibly compacted history. '
+  + 'Saving trims outer whitespace and delivery adds a schedule wrapper. For literal unwrapped input or significant outer whitespace, offer manual send instead. '
+  + 'For an authorized one-time run here, use `--at` and `--to here`. Pass user-specified quoted wording as a single `--prompt` argument without expanding it. '
+  + 'Use `schedule show` to verify the saved target, time and prompt. `run` starts an extra run. Archiving does not cancel a schedule. '
+  + 'If authorized for one run, do not create follow-ups, increase frequency, reschedule or set an external reminder. Suggest any next step and stop. '
+  + 'When asked to compose or revise a task, state the purpose and necessary background. '
   + 'Include relevant skills or tools, where to find source material, and the time or period to examine when needed. '
   + 'Date time-sensitive facts and provisional judgments. '
   + 'Distinguish the user\'s requirements from the agent\'s provisional assumptions or conclusions. '
   + 'Have the future run reassess those provisional judgments with evidence available then, not preserve them as required outcomes. '
   + 'Preserve user-specified fixed rules and check them as requested; stay within the user\'s authorization. '
   + 'Scheduling a check does not authorize further action. '
+  + 'Both `--to new` (default) and `--to new_once` start elsewhere, normally with full access. '
   + 'Include enough context and material references for a new conversation that cannot rely on the original chat history.';
 const message = z.object({ jsonrpc: z.literal('2.0'), id: z.union([z.string().max(200), z.number()]).optional(), method: z.string().max(100), params: z.unknown().optional() }).passthrough();
 const callParams = z.object({ name: z.string().max(100), arguments: z.record(z.string(), z.unknown()).optional() }).passthrough();

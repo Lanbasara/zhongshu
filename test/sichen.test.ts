@@ -65,7 +65,10 @@ test('MCP initialize exposes the same task-authoring guidance to DSH and Codex c
       assert.equal(init.result.protocolVersion, protocolVersion);
       assert.equal(init.result.instructions, `${RESULT_INSTRUCTIONS}\n\n${SICHEN_INSTRUCTIONS}`);
       // Protect the authoring clauses on the wire without snapshotting all prose. This is not a model-behavior test.
-      for (const clause of [/sichen --help/, /purpose and necessary background/, /skills or tools.*source material.*time or period.*when needed/,
+      for (const clause of [/sichen --help/, /timeline add.*no model.*no push/, /never schedule a model run for a reminder alone/i,
+        /--to here.*this conversation.*compacted/, /literal.*manual send/, /quoted.*--prompt.*without expanding/,
+        /schedule show.*target.*time.*prompt/, /one run.*reschedule.*external reminder/i,
+        /purpose and necessary background/, /skills or tools.*source material.*time or period.*when needed/,
         /Date time-sensitive facts and provisional judgments/,
         /user's requirements.*agent's provisional assumptions or conclusions/, /reassess.*not preserve.*required outcomes/,
         /Preserve user-specified fixed rules and check them as requested/, /within the user's authorization/, /does not authorize further action/,
@@ -159,14 +162,26 @@ test('the sichen command talks to Zhongshu end to end, checks times before sendi
   const token = join(f.directory, '.token'); writeFileSync(token, TOKEN, { mode: 0o600 });
   // Asynchronous on purpose: the server answering the command runs in this same process.
   const run = (args: string[], env: Record<string, string> = {}) => new Promise<{ status: number; stdout: string; stderr: string }>(resolve => {
-    execFile(process.execPath, ['--input-type=module', '-e', `import('${new URL('../src/sichen/cli.ts', import.meta.url).href}').then(m => m.main(process.argv.slice(1)))`, ...args], {
+    execFile(process.execPath, ['--input-type=module', '-e', `import('${new URL('../src/sichen/cli.ts', import.meta.url).href}').then(m => m.main(process.argv.slice(1)))`, '--', ...args], {
       cwd: f.directory, encoding: 'utf8', env: { PATH: process.env.PATH ?? '', TZ: SH, SICHEN_URL: `http://127.0.0.1:${f.tools.port()}`, SICHEN_TOKEN_FILE: token, ...env } },
     (error, stdout, stderr) => resolve({ status: error ? Number((error as { code?: number }).code ?? 1) : 0, stdout, stderr }));
   });
+  const help = await run(['--help']);
+  assert.equal(help.status, 0);
+  assert.match(help.stdout, /timeline.*不调用模型.*不推送/);
+  assert.match(help.stdout, /here.*沿用.*压缩/);
+  assert.match(help.stdout, /新开.*完全访问/);
+  assert.match(help.stdout, /首尾空白.*定时标识/);
+  assert.match(help.stdout, /立即运行.*原定/);
+  assert.match(help.stdout, /schedule delete.*归档/);
+  assert.equal(f.created.length, 0);
   const made = await run(['schedule', 'add', '前置扫描', '--every', '工作日', '--time', '14:45', '--until', '2099-01-31', '--to', '本对话', '--prompt', '读 reviews.md'], { DSH_SESSION_ID: 'session-cli' });
   assert.equal(made.status, 0, made.stderr);
   assert.match(made.stdout, /已建好「前置扫描」（编号 schedule-1）/); assert.match(made.stdout, /到 2099-01-31/); assert.match(made.stdout, /接下来：/);
   assert.deepEqual(f.created[0]!.target, { kind: 'session', sessionId: 'session-cli' });
+  assert.match(made.stdout, /执行位置：回到对话「跟踪」/);
+  assert.match(made.stdout, /接下来：.*Asia\/Shanghai/);
+  assert.doesNotMatch(made.stdout, /reviews\.md/);
   const wrong = await run(['schedule', 'add', 'x', '--every', '工作日', '--time', '14:45', '--until', '2099-02-30', '--prompt', 'y']);
   assert.equal(wrong.status, 2); assert.match(wrong.stderr, /结束日期“2099-02-30”不存在/); assert.equal(f.created.length, 1, 'nothing sent');
   const here = await run(['schedule', 'add', 'x', '--at', '2099-01-01 09:00', '--to', '本对话', '--prompt', 'y']);
@@ -175,6 +190,19 @@ test('the sichen command talks to Zhongshu end to end, checks times before sendi
   assert.equal(JSON.parse(listed.stdout).tasks[0].name, '前置扫描');
   const entry = await run(['timeline', 'add', '操作', '券商买 511580 3 手', '--at', '2099-11-11 10:20']);
   assert.equal(entry.status, 0, entry.stderr); assert.match(entry.stdout, /已写入「工作区」的日历/);
+  assert.equal(f.created.length, 1);
+  const quote = '第二项还按"原计划"吗？\n只回答一次。';
+  const once = await run(['schedule', 'add', '复核', '--at', '2099-01-11 10:20', '--tz', SH,
+    '--to', 'here', '--prompt', '  ' + quote + '\n', '--json'], { DSH_SESSION_ID: 'current' });
+  assert.equal(once.status, 0, once.stderr);
+  const saved = JSON.parse(once.stdout).task;
+  assert.deepEqual(f.created[1]!.target, { kind: 'session', sessionId: 'current' });
+  assert.equal(saved.prompt, quote);
+  const shown = await run(['schedule', 'show', saved.id, '--tz', 'UTC']);
+  assert.equal(shown.status, 0, shown.stderr);
+  assert.ok(shown.stdout.includes('指令：' + quote));
+  assert.match(shown.stdout, /接下来：.*02:20.*UTC/);
+  assert.equal(f.created.length, 2);
   const doctor = await run(['doctor']);
   assert.equal(doctor.status, 0, doctor.stdout + doctor.stderr); assert.match(doctor.stdout, /^正常/); assert.match(doctor.stdout, /协议 1/);
   const missing = await run(['doctor'], { SICHEN_TOKEN_FILE: join(f.directory, 'none') });

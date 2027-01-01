@@ -31,10 +31,16 @@ const HELP = `司辰 sichen：定时任务与日历条目（中书的时间模�
   --from 2026-11-10  --until 2027-01-31        开始、结束日期（含当天），可选
   --tz Asia/Shanghai                           换时区
 
-结果放哪（--to）：
-  本对话（here）    回到正在运行这条命令的对话
-  新对话（new）     每次新开一段对话（默认）
-  首次新开（new_once） 第一次新开一段，之后都回到那段
+只在日历留一项用 timeline，到点不调用模型，也不推送。
+要让 Agent 到点执行才用 schedule。--to 决定在哪段对话运行：
+  本对话（here）       沿用当前对话和权限，早先的消息可能已被压缩
+  新对话（new）        每次新开（默认），指令需写清目的和资料来源
+  首次新开（new_once） 首次另开，之后复用任务自己的对话
+  新开执行对话默认完全访问，DSH 取决于宿主配置。
+
+指令会去掉首尾空白，投递时另加定时标识、编号和时间。需要原样发送时请手发。
+一次执行用 --at。用 schedule show 核对已存指令和目标，run 会立即运行，原定时间仍保留。
+要取消尚未投递的一次性任务，请提前用 schedule delete 删除。归档对话不能代替取消。
 
 加 --json 输出给程序读的格式。出错时退出码非 0，并说明原因。`;
 
@@ -122,8 +128,8 @@ function when(iso: string, timeZone: string, now = Date.now()): string {
 }
 function showTask(task: SichenTask, timeZone: string, heading: string): string {
   const status = { active: '开启', paused: '已暂停', ended: '已结束' }[task.status];
-  return [heading, `规则：${task.rule}`, `状态：${status}`, task.next.length ? `接下来：${task.next.map(value => when(value, timeZone)).join('、')}` : '',
-    `结果：${task.to}`, task.harness ? `Power：${task.harness === 'codex' ? 'Codex' : 'DSH'}` : '', task.problem ? '投递状态需要处理，请查看任务卡或目标对话。' : '', task.lastRun ? `最近一次：${when(task.lastRun.at, timeZone)}${task.lastRun.late ? '（迟到）' : ''}${task.lastRun.result ? ` —— ${task.lastRun.result}` : ''}` : ''].filter(Boolean).join('\n');
+  return [heading, `规则：${task.rule}`, `状态：${status}`, task.next.length ? `接下来：${task.next.map(value => when(value, timeZone)).join('、')} · ${timeZone}` : '',
+    `执行位置：${task.to}`, task.harness ? `Power：${task.harness === 'codex' ? 'Codex' : 'DSH'}` : '', task.problem ? '投递状态需要处理，请查看任务卡或目标对话。' : '', task.lastRun ? `最近一次：${when(task.lastRun.at, timeZone)}${task.lastRun.late ? '（迟到）' : ''}${task.lastRun.result ? ` —— ${task.lastRun.result}` : ''}` : ''].filter(Boolean).join('\n');
 }
 
 async function call(path: string, init: { method?: string; body?: unknown; values: Values }): Promise<Record<string, unknown>> {
