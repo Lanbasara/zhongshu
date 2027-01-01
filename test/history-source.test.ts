@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from 'node:fs';
-import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -68,7 +67,7 @@ function fixture(t: TestContext) {
   return {root,db,open,create,deps,store,registry,native,compacted,failures,calls,advance:(n:number)=>{now+=n;}};
 }
 
-const sha256 = (value:string) => createHash('sha256').update(value).digest('hex');
+const sha256 = async (value:string) => Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value))).toString('hex');
 
 for (const host of ['codex','dsh'] as const) test(host+' bookmarks survive restore and archive, compare full text and detach on deletion',async t=>{
   const f=fixture(t);
@@ -79,9 +78,9 @@ for (const host of ['codex','dsh'] as const) test(host+' bookmarks survive resto
   if(host==='dsh') row.displayId='display:assistant:1';
   const id=randomUUID();
   const message={conversation:c.id,turn:row.runId,item:row.displayId??row.id,role:'assistant' as const};
-  const input={action:'bookmark' as const,id,message,title:'下周继续',note:'单独说明',expected:sha256(answer)};
+  const input={action:'bookmark' as const,id,message,title:'下周继续',note:'单独说明',expected:await sha256(answer)};
   const read={action:'read' as const,id,version:1};
-  await assert.rejects(bookmarks(f.deps,{...input,expected:sha256(answer.slice(0,600))}),{code:'bookmark_source_changed'});
+  await assert.rejects(bookmarks(f.deps,{...input,expected:await sha256(answer.slice(0,600))}),{code:'bookmark_source_changed'});
   await assert.rejects(bookmarks(f.deps,{...input,message:{...message,role:'user'}}),{code:'bookmark_source_changed'});
   const other={...f.deps,authorize:()=>({workspace:'B',principal:'server'})};
   await assert.rejects(bookmarks(other,input),{code:'bookmark_source_unavailable'});
@@ -89,7 +88,7 @@ for (const host of ['codex','dsh'] as const) test(host+' bookmarks survive resto
   await assert.rejects(bookmarks(f.deps,input),{code:'bookmark_changed'});
   const personal={id:randomUUID(),title:'自己的',note:'',text:'这是独立问题'};
   await bookmarks(f.deps,{...personal,action:'create'});
-  await bookmarks(f.deps,{...input,id:randomUUID(),expected:sha256('首问'),
+  await bookmarks(f.deps,{...input,id:randomUUID(),expected:await sha256('首问'),
     message:{conversation:c.id,turn:c.rows[0]!.runId,item:c.rows[0]!.id,role:'user'}});
   const stored=f.db.prepare('SELECT * FROM workbench_bookmarks WHERE id=?').get(id)!;
   assert.equal(stored.question,null);
@@ -138,7 +137,7 @@ test('bookmark reads recheck revocation and concurrent cancellation, and only a 
   const f=fixture(t);const parent=f.create('codex');parent.say('完整','assistant');
   const child=f.create('codex','A',parent);const row=child.rows[0]!;
   const id=randomUUID();
-  const input={action:'bookmark' as const,id,title:'原话',note:'',expected:sha256(row.text),
+  const input={action:'bookmark' as const,id,title:'原话',note:'',expected:await sha256(row.text),
     message:{conversation:child.id,item:row.id,role:'assistant' as const,turn:row.runId}};
   await bookmarks(f.deps,input);
   const read={action:'read' as const,id,version:1};
