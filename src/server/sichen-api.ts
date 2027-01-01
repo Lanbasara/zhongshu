@@ -7,6 +7,7 @@ import { randomBytes } from 'node:crypto';
 import { posix } from 'node:path';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { messageInstant, timedText } from '../shared/timed-messages.ts';
 import { whenSchema, type AutomationView } from '../shared/automations.ts';
 import { describe, fromNative, upcoming, validZone, zoned, type When } from '../sichen/time.ts';
 import { PROTOCOL_HEADER, SICHEN_PROTOCOL, ZONE_HEADER, type SichenTask } from '../sichen/protocol.ts';
@@ -23,6 +24,8 @@ const session = z.string().min(1).max(240).regex(/^[A-Za-z0-9._:-]+$/);
 const id = z.string().min(1).max(240).regex(/^[A-Za-z0-9._:-]+$/);
 const dateText = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const clock = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+const proposeSchema = z.object({ harness: z.enum(['codex', 'dsh']), session, cwd, text: timedText,
+  date: dateText, clock, timeZone: z.string().max(80) }).strict();
 const addSchema = z.object({ name, prompt, when: whenSchema, to: z.enum(['here', 'new', 'new_once']), harness: z.enum(['dsh', 'codex']).default('dsh'), session: session.optional(), cwd, preset: z.string().regex(/^[a-z][a-z0-9-]{0,63}$/).optional() }).strict();
 const editSchema = z.object({ name: name.optional(), prompt: prompt.optional(), when: whenSchema.optional(), until: dateText.nullable().optional(), expectedUpdatedAt: z.string().max(40).optional() }).strict()
   .refine(value => Object.keys(value).some(key => key !== 'expectedUpdatedAt'));
@@ -30,6 +33,8 @@ const timelineAdd = z.object({ cwd, kind: z.enum(['action', 'event', 'decision',
   link: z.string().max(1024).optional(), detail: z.string().max(2000).optional(), id: id.optional() }).strict();
 const timelineMark = z.object({ cwd }).strict();
 const message: Record<string, string> = {
+  timed_guard: '有定时消息在执行或等待核实，暂时不能用共享工具更改任务。请等它结束后由本人再发起。',
+  timed_proposal_unavailable: '无法在本对话代拟。请让用户在输入框旁点「定时发送」，不要改建自动任务。',
   protocol_mismatch: '命令行和中书的版本不一致，请更新 sichen。',
   invalid_request: '参数不完整或格式不对，请运行 sichen --help 查看用法。',
   not_in_workspace: '当前目录不在中书登记的任何工作区里，请在工作区目录里运行。',
@@ -114,6 +119,22 @@ export function sichenRoutes(options: { operations: Operations; workbench: Workb
     app.register(async scoped => {
       scoped.addHook('preHandler', guard);
       scoped.addHook('preHandler', async request => { if (request.headers[PROTOCOL_HEADER] !== String(SICHEN_PROTOCOL)) throw new SichenFailure('protocol_mismatch', 409); });
+      // An instance-wide bearer cannot prove which native run called. Never trust a supplied session as a bypass.
+      scoped.addHook('preHandler', async request => {
+        if (request.method === 'POST' && request.routeOptions.url?.startsWith('/sichen/v1/schedule/') &&
+          workbench.store.timed.guarded()) throw new SichenFailure('timed_guard', 409);
+      });
+      scoped.post('/sichen/v1/message/propose', async request => {
+        const input = parse(proposeSchema, request.body);
+        const dueAt = messageInstant(input.date, input.clock, input.timeZone);
+        if (dueAt === null || dueAt <= Date.now()) throw new SichenFailure('invalid_time', 400, ['请选择将来且唯一的当地时间。']);
+        const workspace = workspaceFor(input.cwd);
+        try {
+          workbench.proposeTimedMessage(workspace.id, input.harness, input.session,
+            { text: input.text, dueAt, timeZone: input.timeZone });
+        } catch { throw new SichenFailure('timed_proposal_unavailable', 409); }
+        return { confirmed: false, dueAt, timeZone: input.timeZone };
+      });
       scoped.post('/sichen/v1/schedule/add', async request => {
         const input = parse(addSchema, request.body);
         const target = input.to === 'here'

@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { ServerResponse } from 'node:http';
 import { z } from 'zod';
+import { timedCommand } from '../shared/timed-messages.ts';
 import { bookmarkReceiptSchema, bookmarksSchema, bookmarkTextSchema, saveBookmarkSchema } from '../shared/bookmarks.ts';
 import { compactResponseSchema, forkPointsSchema, forksSchema } from '../shared/workbench.ts';
 import { attentionSchema, conversationManagementSchema, conversationSearchSchema, createConversationSchema, enqueueOperationSchema, forkConversationSchema, historyCursorSchema, historyPageSchema, identifierSchema, queueCommandSchema, storageSchema, workbenchConfigurationSchema,
@@ -73,20 +74,20 @@ function snapshotView(value: ReturnType<Workbench['snapshot']>, unread: boolean,
   const requests = value.requests.length ? newestWithin(value.requests, 2 * 1024 * 1024, true) : undefined;
   // A native latest page is whole: if it cannot fit, the older cursor still addresses everything before it.
   const items = newestWithin(history.items, 7 * 1024 * 1024);
-  const liveItems = newestWithin(history.liveItems, MAX_RESPONSE_BYTES - size({ conversation, operations, items, queue, turnFiles, requests }) - 4096);
+  const liveItems = newestWithin(history.liveItems, MAX_RESPONSE_BYTES - size({ conversation, operations, items, queue, turnFiles, requests, timedMessages: value.timedMessages }) - 4096);
   const trimmed = items.length < history.items.length;
   return { conversation, history: {
     items: trimmed ? [] : items, liveItems, liveItemsLimited: history.liveItemsLimited || liveItems.length < history.liveItems.length,
     olderCursor: history.olderCursor, loaded: history.loaded && !trimmed,
     ...(trimmed ? { error: 'native_history_page_limit' } : history.error ? { error: history.error } : {}),
-  }, operations, queue, ...(turnFiles.length ? { turnFiles } : {}), ...(value.conversation.usage ? { usage: value.conversation.usage } : {}), ...(requests ? { requests } : {}), ...(value.planReady ? { planReady: value.planReady } : {}), revision: value.revision, live: value.live };
+  }, operations, queue, timedMessages: value.timedMessages, ...(turnFiles.length ? { turnFiles } : {}), ...(value.conversation.usage ? { usage: value.conversation.usage } : {}), ...(requests ? { requests } : {}), ...(value.planReady ? { planReady: value.planReady } : {}), revision: value.revision, live: value.live };
 }
 /** The conversation's state without its history (ADR 0020): what a `state` change can have altered. */
 function stateView(value: ReturnType<Workbench['snapshot']>, unread: boolean, plan: ConversationView['plan']): ConversationState {
   const conversation = conversationView(value.conversation, unread, plan);
   const operations = newestWithin(value.operations.map(operationView), 1024 * 1024, true);
   const requests = value.requests.length ? newestWithin(value.requests, 2 * 1024 * 1024, true) : undefined;
-  return { conversation, operations, queue: value.queue, ...(value.conversation.usage ? { usage: value.conversation.usage } : {}), ...(requests ? { requests } : {}),
+  return { conversation, operations, timedMessages: value.timedMessages, queue: value.queue, ...(value.conversation.usage ? { usage: value.conversation.usage } : {}), ...(requests ? { requests } : {}),
     ...(value.planReady ? { planReady: value.planReady } : {}), revision: value.revision };
 }
 function json(reply: FastifyReply, value: unknown): FastifyReply {
@@ -533,6 +534,16 @@ export function createWorkbenchHttp(workbench: Workbench, input: Partial<z.input
         workbench.store.storage.clearCache();
         privateApp.log.info({ event: 'storage_cache_cleared' });
         return json(reply, storageSchema.parse(workbench.store.storage.usage()));
+      });
+      privateApp.get('/timed-messages', async (request, reply) => {
+        parse(noQuery, request.query);
+        return json(reply, { messages: workbench.store.timed.agenda() });
+      });
+      privateApp.post('/conversations/:id/timed-messages', async (request, reply) => {
+        parse(noQuery, request.query);
+        const { id } = parse(uuidParams, request.params);
+        workbench.changeTimedMessage(id, parse(timedCommand, request.body));
+        return json(reply, { ok: true });
       });
       privateApp.post('/conversations/:id/operations', async (request, reply) => {
         parse(noQuery, request.query); const { id } = parse(uuidParams, request.params);

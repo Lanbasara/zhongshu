@@ -127,7 +127,7 @@ export function formatResult(result: Result): string {
     lines.push(`对话 C=${s.id}  ${s.harness}  最近活动 ${when(s.lastActivity)}  ${quote(s.title)}${s.forkOf ? '  分叉自 ' + s.forkOf : ''}`);
     for (const m of s.messages ?? []) {
       const speaker = m.role === 'user' ? 'user（用户本人）' : 'assistant（当时的助手）';
-      lines.push(`  位置 M=${m.anchor}  ${speaker} ${m.at ? when(m.at) : '时间未知'}  ${quote(m.text)}` +
+      lines.push(`  位置 M=${m.anchor}  ${speaker} ${m.confirmedAt ? '本人预约于 ' + when(m.confirmedAt) + ' · 定时发出于 ' : ''}${m.at ? when(m.at) : '时间未知'}  ${quote(m.text)}` +
         (m.start || m.end < m.length ? ` [${m.start}..${m.end}/${m.length}]` : ''));
       if (m.laterUsers !== undefined) {
         if (m.laterUsers === 0) {

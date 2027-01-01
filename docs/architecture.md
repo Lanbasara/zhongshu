@@ -46,7 +46,7 @@ Web manifest 提供独立窗口入口，推送与安装见下方[通知与安装
 
 | 层 | 模块与它独占的内存状态 |
 | --- | --- |
-| 4 岗位 | [creation](../src/server/workbench/creation.ts)：模型目录缓存。[execution](../src/server/workbench/execution.ts)：派发中的操作。[queue](../src/server/workbench/queue.ts)：无，队列在存储中。[readers](../src/server/workbench/readers.ts)：对话阅读租约。[transcript](../src/server/workbench/transcript.ts)：无。[recall](../src/server/workbench/recall.ts) 保管当前用户请求的查阅位置、续查号与用量。[subagents](../src/server/workbench/subagents.ts)：子 Agent 观察租约、树的刷新、停止任务和提示合并。[requests](../src/server/workbench/requests.ts)：请求视图与回答任务。[workspaces](../src/server/workbench/workspaces.ts)：无，事实记在 gate。[lifecycle](../src/server/workbench/lifecycle.ts)：删除任务 |
+| 4 岗位 | [creation](../src/server/workbench/creation.ts)：模型目录缓存。[execution](../src/server/workbench/execution.ts)：派发中的操作。[timed](../src/server/workbench/timed.ts) 负责到点核对和检查中的对话，与队列一样只经 execution 交接。[queue](../src/server/workbench/queue.ts)：无，队列在存储中。[readers](../src/server/workbench/readers.ts)：对话阅读租约。[transcript](../src/server/workbench/transcript.ts)：无。[recall](../src/server/workbench/recall.ts) 保管当前用户请求的查阅位置、续查号与用量。[subagents](../src/server/workbench/subagents.ts)：子 Agent 观察租约、树的刷新、停止任务和提示合并。[requests](../src/server/workbench/requests.ts)：请求视图与回答任务。[workspaces](../src/server/workbench/workspaces.ts)：无，事实记在 gate。[lifecycle](../src/server/workbench/lifecycle.ts)：删除任务 |
 | 3 心脏 | [observation](../src/server/workbench/observation.ts)：每段对话的运行时（实时条目、最新页、同步、失联重试与释放），以及恢复巡检的游标。[participant](../src/server/workbench/participant.ts)：心脏与岗位之间的铃声与投票契约，无状态 |
 | 2 名单与账本 | [gate](../src/server/workbench/gate.ts)：工作区移除、保存与维护阶段，删除围栏，派发中、创建中与草稿准备中的占用；文件头写明每项由谁写入。[ledger](../src/server/workbench/ledger.ts)：无，读取持久操作。[history](../src/server/workbench/history.ts)：近期展示过的原生条目（32 MiB 上限）。[live](../src/server/workbench/live.ts)：实时帧的进程纪元、序号与订阅者 |
 | 1 绑定 | [bindings](../src/server/workbench/bindings.ts)：无，判断对话的工作区与 Harness 是否仍然成立 |
@@ -177,6 +177,12 @@ Codex 更新检查读取自加市场的上游快照，确认请求绑定具体�
 | 数据 | 迁移 20：`push_keys` 保存实例推送密钥（首次使用时生成），`push_subscriptions` 保存每台设备的地址、密钥、标签与最近送达情况 |
 | 接口 | 私有 `GET /api/private/push`、`POST /push/devices`、`/push/devices/:id/remove`、`/push/devices/:id/test`，沿用认证、来源与 CSRF 检查 |
 | 浏览器 | [sw.js](../src/web/public/sw.js) 只显示通知和处理点击（已打开页面就地切换，否则新开窗口）；[push-client.ts](../src/web/push-client.ts) 注册 worker、开启/关闭订阅、识别本设备、保存安装提示并设置角标；设置页「通知」由 [功能层](../src/web/notification-settings.tsx) 与 [展示组件](../src/web/patterns/notifications.tsx) 组成 |
+
+## 本对话定时发送
+
+[ADR 0030](adr/0030-timed-messages.md) 确定一次性原话与自动任务的边界。[输入框与确认页](../src/web/timed-messages.tsx)和日程读取同一记录。[司辰工具入口](../src/server/sichen-api.ts)只能代拟，登录者经工作台私有接口确认。[记录存储](../src/server/timed-message-store.ts)管理原会话指纹、版本、时限、延期与发送来源。待发记录不占用普通操作。到点核实后，创建一条已认领的普通操作与占用预约同事务提交，后续沿用普通回执恢复、历史与审批。确认接收后移除预约中的正文副本。取消只留防重放身份，删除对话级联清除。
+
+共享 Agent 凭据不能证明具体轮次。普通定时输入从认领起至原生确认该轮终止期间，服务端暂停共享入口的任务改写、代拟和按需跨对话查阅。失联或回执不明时继续保护。网页登录管理、已建立任务的正常投递不经这一入口。[验证入口](features/timed-messages.md)。
 
 ## 自动任务与日程
 

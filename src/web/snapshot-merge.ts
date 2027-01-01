@@ -1,10 +1,11 @@
 import type { ConversationState, WorkbenchSnapshot } from '../shared/workbench.ts';
 
-type StateFields = Pick<WorkbenchSnapshot, 'conversation' | 'operations' | 'queue' | 'usage' | 'requests' | 'planReady'>;
+type StateFields = Pick<WorkbenchSnapshot, 'conversation' | 'operations' | 'timedMessages' | 'queue' | 'usage' | 'requests' | 'planReady'>;
 
 function withState(target: WorkbenchSnapshot, state: StateFields): WorkbenchSnapshot {
-  const { queue: _queue, usage: _usage, requests: _requests, planReady: _plan, ...rest } = target;
+  const { timedMessages: _timed, queue: _queue, usage: _usage, requests: _requests, planReady: _plan, ...rest } = target;
   return { ...rest, conversation: state.conversation, operations: state.operations,
+    ...(state.timedMessages ? { timedMessages: state.timedMessages } : {}),
     ...(state.queue ? { queue: state.queue } : {}), ...(state.usage ? { usage: state.usage } : {}),
     ...(state.requests ? { requests: state.requests } : {}), ...(state.planReady ? { planReady: state.planReady } : {}) };
 }

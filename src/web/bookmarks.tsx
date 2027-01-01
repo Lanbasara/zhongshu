@@ -12,6 +12,7 @@ export type BookmarkTarget = 'list' | {
 
 type Props = {
   target: BookmarkTarget; workspaces: WorkbenchConfiguration['workspaces']; csrf: string;
+  schedule?(text: string): void;
   close(): void; saved(): void; report(reason: unknown): void;
   original(id: string, turn?: string): void; carry(workspaceId: string, text: string): boolean;
 };
@@ -27,7 +28,7 @@ const failure = (reason: unknown) => {
 };
 
 /** A bookmark is a link. Only the person opening a link asks for that message's text. */
-export function Bookmarks({ target, workspaces, csrf, close, saved, report, original, carry }: Props) {
+export function Bookmarks({ target, workspaces, csrf, close, saved, report, original, carry, schedule }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [label, setLabel] = useState('');
   const [entries, setEntries] = useState<Entry[]>([]);
@@ -129,6 +130,7 @@ export function Bookmarks({ target, workspaces, csrf, close, saved, report, orig
     {error && <div className="bookmark-error" role="alert">{error}</div>}
     {entry && !oversized && <footer>
       {selected && <Button className="bookmark-remove" variant={confirm ? 'danger' : 'quiet'} disabled={busy} onClick={() => void update()}>{confirm ? '确认移除' : '移除记录'}</Button>}
+      {candidate && schedule && text && !oversized && <Button variant="quiet" disabled={busy} onClick={() => schedule(text)}>定时发送</Button>}
       {text && <Button variant={candidate ? 'secondary' : 'primary'} disabled={busy || !workspace(entry.workspaceId)}
         onClick={() => { if (!carry(entry.workspaceId, text)) setError('无法保存新草稿。请检查浏览器存储空间。'); }}>带到新对话</Button>}
       {candidate && <Button variant="primary" disabled={busy} onClick={() => void update()}>保存位置</Button>}

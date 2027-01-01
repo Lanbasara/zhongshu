@@ -413,12 +413,44 @@ export const productMigrations: Migration[] = [{ version: 2, sql: `
     UNIQUE(conversation_id, item_id)
   ) STRICT;
   CREATE INDEX workbench_bookmarks_order ON workbench_bookmarks(saved_at DESC, id DESC);
+` }, { version: 34, sql: `
+  CREATE TABLE workbench_timed_messages (
+    id TEXT PRIMARY KEY,
+    conversation_id TEXT NOT NULL REFERENCES workbench_conversations(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    target TEXT NOT NULL,
+    body TEXT,
+    due_at INTEGER NOT NULL,
+    time_zone TEXT NOT NULL,
+    confirmed_at INTEGER,
+    deadline INTEGER NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('proposal','pending','missed','handed','cancelled')),
+    reason TEXT,
+    operation_id TEXT UNIQUE REFERENCES workbench_operations(id) ON DELETE CASCADE,
+    guarded INTEGER NOT NULL DEFAULT 0 CHECK(guarded IN (0,1)),
+    CHECK(state != 'pending' OR (confirmed_at IS NOT NULL AND body IS NOT NULL))
+  ) STRICT;
+  CREATE INDEX timed_due ON workbench_timed_messages(state, due_at, id);
+  CREATE INDEX timed_thread ON workbench_timed_messages(conversation_id, state, due_at);
+  CREATE INDEX timed_guard ON workbench_timed_messages(guarded) WHERE guarded=1;
+  CREATE TRIGGER timed_archive AFTER UPDATE OF archived ON workbench_conversations WHEN NEW.archived=1
+    BEGIN
+      UPDATE workbench_timed_messages SET state='missed', reason='archived', version=version+1
+        WHERE conversation_id=NEW.id AND state='pending';
+    END;
+  CREATE TRIGGER timed_remove AFTER UPDATE OF removed ON workbench_workspaces WHEN NEW.removed=1
+    BEGIN
+      UPDATE workbench_timed_messages SET state='missed', reason='target', version=version+1
+        WHERE state='pending' AND conversation_id IN (SELECT id FROM workbench_conversations WHERE workspace_id=NEW.id);
+    END;
 ` }];
 
 /** Runs inside restoreDatabase's private staging transaction, before the database is published. */
 export function afterProductRestore(db: DatabaseSync): void {
   // Auth-only backups predate the workbench; normal startup will apply its migration.
   if (!db.prepare('SELECT version FROM app_migrations WHERE version=2').get()) return;
+  if (db.prepare('SELECT version FROM app_migrations WHERE version=34').get())
+    db.exec("UPDATE workbench_timed_messages SET state='missed',reason='restored',version=version+1 WHERE state='pending'");
   if (db.prepare('SELECT version FROM app_migrations WHERE version=6').get())
     db.exec("UPDATE workbench_queues SET pause='restored',version=version+1 WHERE EXISTS (SELECT 1 FROM workbench_queue_entries WHERE conversation_id=workbench_queues.conversation_id AND content_json IS NOT NULL)");
   const conversations = db.prepare("SELECT DISTINCT conversation_id FROM workbench_operations WHERE status IN ('queued','dispatching') LIMIT 10000").all();

@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { contentFields, inputFields, isCompactCommand, recordedFilePath, toolSchema, validSkillSpans, type InputContent } from './content.ts';
+import { timedLimit, timedMessage, timedStamp } from './timed-messages.ts';
+import { messageText, contentFields, inputFields, isCompactCommand, recordedFilePath, toolSchema, validSkillSpans, type InputContent } from './content.ts';
 
 const utf8 = new TextEncoder();
 const boundedText = (bytes: number) => z.string().max(bytes).refine(value => utf8.encode(value).byteLength <= bytes);
@@ -37,6 +38,7 @@ export const itemSchema = z.object({
   /** A plan the agent proposed in Plan mode (Codex); shown as a plan block, not as an ordinary reply. */
   plan: z.literal(true).optional(),
   /** A message a native automation delivered (ADR 0021), shown as it is and marked with its origin. */
+  timed: timedStamp.optional(),
   automation: z.object({ messageId: identifierSchema.optional() }).strict().optional(),
 }).strict();
 export const subagentStatusSchema = z.enum(['running', 'idle', 'completed', 'interrupted', 'failed', 'unknown']);
@@ -143,7 +145,7 @@ export const conversationSearchSchema = z.object({
   title: boundedText(800).max(200).optional(), archived: z.boolean().default(false),
   beforeId: z.string().min(1).max(512).optional(),
 }).strict().refine(query => !(query.workspaceId && query.unregistered));
-export const messagePayload = z.object({ text: boundedText(48 * 1024).max(16_000), ...inputFields }).strict()
+export const messagePayload = z.object({ text: messageText, ...inputFields }).strict()
   .refine(v => v.text.trim() || v.images?.length || v.references?.length).refine(validSkillSpans);
 // Keep historical rows readable. Only new user submissions reserve the command.
 const submittedMessage = messagePayload.refine(input => !isCompactCommand(input.text));
@@ -271,6 +273,7 @@ export const snapshotSchema = z.object({
   /** The native latest page plus in-flight items; `error` keeps already loaded content readable when native reads fail. */
   history: z.object({ items: z.array(itemSchema).max(historyPageItemLimit), liveItems: z.array(itemSchema).max(100), liveItemsLimited: z.boolean(),
     olderCursor: historyCursorSchema.nullable(), loaded: z.boolean(), error: z.string().regex(/^[a-z][a-z0-9_]{0,99}$/).optional() }).strict(),
+  timedMessages: z.array(timedMessage).max(timedLimit).optional(),
   operations: z.array(operationSchema).max(100), queue: queueViewSchema.optional(), turnFiles: z.array(turnFilesSchema).max(200).optional(), usage: usageSchema.optional(),
   /** Questions and approvals the agents are waiting on, plus recently resolved ones. */
   requests: z.array(pendingRequestSchema).max(requestLimit).optional(),
@@ -281,7 +284,7 @@ export const snapshotSchema = z.object({
   live: liveCursorSchema.optional(),
 }).strict();
 /** A snapshot without its history (ADR 0020): everything a `state` change can alter. */
-export const conversationStateSchema = snapshotSchema.pick({ conversation: true, operations: true, queue: true, usage: true, requests: true, planReady: true, revision: true }).strict();
+export const conversationStateSchema = snapshotSchema.pick({ timedMessages: true, conversation: true, operations: true, queue: true, usage: true, requests: true, planReady: true, revision: true }).strict();
 /** One older native page. `olderCursor` is null at the first message of the conversation. */
 export const historyPageSchema = z.object({
   items: z.array(itemSchema).max(historyPageItemLimit), olderCursor: historyCursorSchema.nullable(), turnFiles: z.array(turnFilesSchema).max(200),

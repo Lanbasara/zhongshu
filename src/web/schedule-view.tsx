@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { Bell, ChevronLeft, ChevronRight, Clock, Pause, Play, Plus, Trash2, X } from 'lucide-react';
 import { z } from 'zod';
+import { timedAgenda, type TimedMessage } from '../shared/timed-messages.ts';
 import {
   agentNotificationListSchema, automationHistorySchema, automationListSchema, automationResultSchema, timelineSchema,
   type AgentNotificationView, type AutomationDeliveryView, type AutomationView, type TimelineView,
@@ -22,14 +23,15 @@ export type ScheduleTab = 'calendar' | 'today' | 'future' | 'past' | 'tasks';
 export const scheduleTabs: { id: ScheduleTab; label: string }[] = [
   { id: 'calendar', label: '日历' }, { id: 'today', label: '今天' }, { id: 'future', label: '未来' }, { id: 'past', label: '回看' }, { id: 'tasks', label: '全部任务' },
 ];
-type Filters = Record<'agent' | 'routine' | 'action' | 'event' | 'record', boolean>;
+type Filters = Record<'message' | 'agent' | 'routine' | 'action' | 'event' | 'record', boolean>;
 const keepItem = (filters: Filters) => (item: ScheduleItem) =>
   filters[item.kind === 'agent' ? (item.routine ? 'routine' : 'agent') : item.kind === 'decision' || item.kind === 'research' ? 'record' : item.kind];
 type Panel = { kind: 'task'; id: string } | { kind: 'create'; conversationId?: string } | { kind: 'entry'; item: ScheduleItem };
-const kindLabel: Record<ScheduleItem['kind'], string> = { agent: 'Agent 任务', action: '你要做的', event: '外部大事', decision: '决定', research: '研究' };
+const kindLabel: Record<ScheduleItem['kind'], string> = { message: '定时消息', agent: 'Agent 任务', action: '你要做的', event: '外部大事', decision: '决定', research: '研究' };
 const HOUR = 48; const START = 7; const END = 24;
 
 function useScheduleData(csrf: string, revision: number, report: (reason: unknown) => void) {
+  const [messages, setMessages] = useState<TimedMessage[]>([]);
   const [automations, setAutomations] = useState<AutomationView[]>([]);
   const [available, setAvailable] = useState(true);
   const [powers, setPowers] = useState<AutomationView['harnessId'][]>();
@@ -41,8 +43,9 @@ function useScheduleData(csrf: string, revision: number, report: (reason: unknow
     try {
       const day = localDate(new Date());
       // Only the range the page can show; a large timeline file never becomes a large response (ADR 0025).
-      const [list, line, notes] = await Promise.all([request('/automations', automationListSchema),
+      const [scheduled, list, line, notes] = await Promise.all([request('/timed-messages', timedAgenda), request('/automations', automationListSchema),
         request(`/timeline?from=${addDays(day, -402)}&to=${addDays(day, 402)}`, timelineSchema), request('/notifications', agentNotificationListSchema)]);
+      setMessages(scheduled.messages);
       setAutomations(list.automations); setAvailable(list.available); setPowers(list.powers); setTimeline(line); setNotifications(notes.notifications); setCapacity(list.capacity);
     } catch (error) { report(error); } finally { setLoaded(true); }
   }, [report]);
@@ -53,7 +56,7 @@ function useScheduleData(csrf: string, revision: number, report: (reason: unknow
     return () => clearInterval(timer);
   }, [reload]);
   void csrf;
-  return { automations, available, powers, timeline, notifications, capacity, loaded, reload };
+  return { messages, automations, available, powers, timeline, notifications, capacity, loaded, reload };
 }
 
 /** The dates one tab can actually show; occurrences outside them are never computed (ADR 0025). */
@@ -85,18 +88,19 @@ export function ScheduleView({ csrf, report, configuration, revision, tab, onTab
   const [mode, setMode] = useState<'month' | 'week'>('month');
   const [selected, setSelected] = useState(today);
   const [month, setMonth] = useState(() => today.slice(0, 7));
-  const [filters, setFilters] = useState<Filters>({ agent: true, routine: true, action: true, event: true, record: true });
+  const [filters, setFilters] = useState<Filters>({ message: true, agent: true, routine: true, action: true, event: true, record: true });
   const [week, setWeek] = useState(0);
   const range = viewRange(tab, mode, today, selected, month);
-  const items = useMemo(() => scheduleItems({ automations: data.automations, timeline: data.timeline.entries, notifications: data.notifications,
-    from: range.from, to: range.to, now }), [data.automations, data.timeline.entries, data.notifications, range.from, range.to, now]);
+  const items = useMemo(() => scheduleItems({ messages: data.messages, automations: data.automations, timeline: data.timeline.entries, notifications: data.notifications,
+    from: range.from, to: range.to, now }), [data.messages, data.automations, data.timeline.entries, data.notifications, range.from, range.to, now]);
   // The side panel follows the selected day, which may lie outside the month being viewed.
-  const dayItems = useMemo(() => tab === 'calendar' ? scheduleItems({ automations: data.automations, timeline: data.timeline.entries, notifications: data.notifications,
-    from: selected, to: selected, now }) : [], [tab, data.automations, data.timeline.entries, data.notifications, selected, now]);
+  const dayItems = useMemo(() => tab === 'calendar' ? scheduleItems({ messages: data.messages, automations: data.automations, timeline: data.timeline.entries, notifications: data.notifications,
+    from: selected, to: selected, now }) : [], [tab, data.messages, data.automations, data.timeline.entries, data.notifications, selected, now]);
   const visible = useMemo(() => items.filter(keepItem(filters)), [items, filters]);
   const visibleDay = useMemo(() => dayItems.filter(keepItem(filters)), [dayItems, filters]);
   const open = (item: ScheduleItem) => {
     // A card opens the card first, like the native app; its conversation is one step away on it (ADR 0021, 2026-11-09).
+    if (item.kind === 'message' && item.conversationId) return openConversation(item.conversationId);
     if (item.automationId) return setPanel({ kind: 'task', id: item.automationId });
     setPanel({ kind: 'entry', item });
   };
@@ -134,7 +138,7 @@ export function ScheduleView({ csrf, report, configuration, revision, tab, onTab
     </div>
     <div className="schedule-body">
       {notice && !panel && <p className="sch-notice" role="status">{notice}</p>}
-      {!data.available && data.loaded && <p className="schedule-note">这个实例没有可用的自动任务。时间轴文件仍会显示。</p>}
+      {!data.available && data.loaded && <p className="schedule-note">这个实例没有可用的自动任务。仍可查看定时消息和工作区时间轴。</p>}
       {notices.map(text => <p key={text} className="schedule-note sch-warn-note">{text}</p>)}
       {content}
     </div>
@@ -153,7 +157,7 @@ function StatusMark({ item }: { item: ScheduleItem }) {
   if (item.status === 'overdue') return <span className="sch-status sch-overdue" title="已过时间，还不知道做没做">!</span>;
   // A user's action line says done or cancelled; the two must not look alike (2026-11-10).
   if (item.entry?.status === 'cancelled') return <span className="sch-status" role="img" title="已取消" aria-label="已取消">✕</span>;
-  if (item.status === 'done') { const label = item.kind === 'agent' ? '已运行' : item.entry?.status === 'done' ? '已完成' : '已过';
+  if (item.status === 'done') { const label = item.kind === 'message' ? '已发送' : item.kind === 'agent' ? '已运行' : item.entry?.status === 'done' ? '已完成' : '已过';
     return <span className="sch-status" role="img" title={label} aria-label={label}>✓</span>; }
   return null;
 }
@@ -182,7 +186,7 @@ function Row({ item, open, showDate }: { item: ScheduleItem; open(item: Schedule
   </button>;
 }
 function Legend() {
-  return <div className="sch-legend"><span><i className="sch-kind sch-kind-agent"/>Agent 的自动任务</span><span><i className="sch-kind sch-kind-action"/>你要做的操作</span>
+  return <div className="sch-legend"><span><i className="sch-kind sch-kind-message"/>定时消息</span><span><i className="sch-kind sch-kind-agent"/>Agent 的自动任务</span><span><i className="sch-kind sch-kind-action"/>你要做的操作</span>
     <span><i className="sch-kind sch-kind-event"/>外部大事</span><span><i className="sch-kind sch-kind-decision"/>研究与决定</span></div>;
 }
 function DayList({ items, now, today, open, heading }: { items: ScheduleItem[]; now: number; today: string; open(item: ScheduleItem): void; heading: string }) {
@@ -194,7 +198,7 @@ function DayList({ items, now, today, open, heading }: { items: ScheduleItem[]; 
       const line = !placed && items[0]!.date === today && (item.time ?? '') > nowTime ? (placed = true) : false;
       return <div key={item.key}>{line && <div className="sch-now" aria-label={`现在 ${nowTime}`}><span>{nowTime}</span><i/></div>}<Row item={item} open={open}/></div>;
     })}
-    <p className="schedule-note">蓝色来自原生自动任务，中书直接读取；其余来自工作区的时间轴文件（Agent 写，中书只读）。</p>
+    <p className="schedule-note">点定时消息可回到原对话修改或取消。自动任务来自各自的 Power，操作、事件和研究记录来自工作区时间轴。</p>
   </section>;
 }
 
@@ -211,7 +215,7 @@ function CalendarTab(props: {
   const stats = summarize(range, today);
   const shiftMonth = (delta: number) => { const date = parseDate(monthStart); date.setMonth(date.getMonth() + delta); props.setMonth(localDate(date).slice(0, 7)); };
   const title = mode === 'month' ? `${month.slice(0, 4)} 年 ${Number(month.slice(5))} 月` : `${from.slice(5).replace('-', '/')} – ${to.slice(5).replace('-', '/')}`;
-  const filterRow: [keyof Filters, string, string][] = [['agent', 'agent', 'Agent 任务'], ['routine', 'agent', '例行'], ['action', 'action', '你要做的'], ['event', 'event', '外部大事'], ['record', 'decision', '研究与决定']];
+  const filterRow: [keyof Filters, string, string][] = [['message', 'message', '定时消息'], ['agent', 'agent', 'Agent 任务'], ['routine', 'agent', '例行'], ['action', 'action', '你要做的'], ['event', 'event', '外部大事'], ['record', 'decision', '研究与决定']];
   return <section className="sch-calendar">
     <div className="sch-bar">
       <h2>{title}</h2>
@@ -270,7 +274,7 @@ function DaySide({ items, date, today, open }: { items: ScheduleItem[]; date: st
   const count = (kind: ScheduleItem['kind']) => list.filter(item => item.kind === kind).length;
   return <aside className="sch-day" aria-label="所选日期">
     <h3>{dayLabel(date)}{date === today ? ' · 今天' : ''}</h3>
-    <p className="sch-day-sub">Agent {count('agent')} · 你要做 {count('action')} · 外部 {count('event')}</p>
+    <p className="sch-day-sub">{count('message') > 0 && <>定时消息 {count('message')} · </>}Agent {count('agent')} · 你要做 {count('action')} · 外部 {count('event')}</p>
     {list.length ? list.map(item => <Row key={item.key} item={item} open={open}/>) : <p className="quiet">这天没有安排。</p>}
   </aside>;
 }

@@ -6,6 +6,7 @@ spec 是与用户讨论后确认的临时约定：它回答“接下来建什么
 
 | 切片 | 用户行为 | 状态 | 退出条件 | 证据 | 更新 |
 | --- | --- | --- | --- | --- | --- |
+| 本对话定时发送 | 直接写原话或请 Agent 代拟，由本人确认后到点只发一次 | active | Codex、DSH 各用真实模型对照同文手发和定时发送，核对原生会话、正文、关页后投递、中途更正和回复。覆盖撤销、过期、回执未知和防派生 | [ADR 0030](../adr/0030-timed-messages.md) | 2027-01-01 |
 | 按需找回旧讨论并带到新对话 | 在新对话追问过去的选择，或把一条值得保留的问题留到下次 | done | 两端能在获准的工作区由人发起查阅，按原文定位并回读后续更正。可从原话或收藏带入独立草稿，发送由用户决定。没有后台记忆或自动任务 | [PR #99](https://github.com/Lanbasara/zhongshu/pull/99) · [H01–H05](../features/recall.md)。两个方向分别独立驱动书签、草稿和跨端查阅，复测插入技能、回读更正和出处。DSH 用真实模型，Codex 用原生 Host 和本地固定模型，未验证云端 Codex 自主判断 | 2027-01-01 |
 | 手动压缩上下文 | 用 `/compact` 在原对话发起原生压缩 | done | 两端空闲时可手动压缩，原对话可接续，自动压缩照常 | [PR #89](https://github.com/Lanbasara/zhongshu/pull/89) · [U16](../features/conversation-usability.md#u16-手动压缩上下文) | 2026-12-18 |
 | [独立新对话草稿与首发恢复](independent-conversation-drafts.md) | 同工作区可独立新建和继续草稿，首发待核对时仍可另开 | active | 独立验证旧草稿恢复、新稿首发、重复派发反例与归档删除 | [PR #74](https://github.com/Lanbasara/zhongshu/pull/74) | 2026-11-13 |

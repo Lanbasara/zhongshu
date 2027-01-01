@@ -45,6 +45,10 @@ export const BROWSER_INSTRUCTIONS = 'Browser: use the shell command `chrome-devt
   + 'pass its page id to every page command, and `close_page <id>` when done. If both windows are busy the command waits its turn.';
 /** Shared scheduling entry and task-authoring guidance for both Powers (ADR 0022, ADR 0026). */
 export const SICHEN_INSTRUCTIONS = 'Scheduled tasks and calendar entries: use the shell command `sichen` (run `sichen --help` first). '
+  + 'For a one-off message or follow-up here (including “明天继续看”), use `sichen message propose --at "YYYY-MM-DD HH:mm" --text "原话"`. '
+  + 'Preserve quoted wording exactly. Offer one short question if wording is unspecified. Ask for a missing time. '
+  + 'The person must confirm above the composer. Never replace this with a scheduled task, even on error. '
+  + 'For an explicitly autonomous task or repeating work, use schedule. '
   + 'Write times as dates and clock times, e.g. `sichen schedule add "资料复核" --at "2026-11-10 15:10" --to here --prompt "…"` or '
   + '`--every 工作日 --time 14:45 --until 2027-01-31`. `--to here` returns results to this conversation. '
   + 'It checks the rule and prints the next runs; do not write RRULE text or timeline JSON by hand. '

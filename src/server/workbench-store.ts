@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { collaborationSchema, conversationTitleSchema, identifierSchema, messagePayload, queueCommandSchema, queueDeliverySchema, queueLimit, queuePauseSchema, skillRequiresNextTurn, stateSchema, turnFileLimit, usageSchema, workspaceLimit } from '../shared/workbench.ts';
 import type { ConversationUsage, QueueCommand, QueueDelivery, QueuePause, QueueView, SubagentSummary, TurnFileSummary } from '../shared/workbench.ts';
 import { contentFields, inputFields, recordedFilePath, toolSchema, validSkillSpans, type InputContent } from '../shared/content.ts';
+import { createTimedStore, type Due, type TimedStore } from './timed-message-store.ts';
 import { createResourceStore } from './resources.ts';
 import { createStorageAccounting, type StorageAccounting } from './storage.ts';
 import type { Binding, Configuration, HarnessId, NativeItem, NativeState, Receipt } from '../harness/types.ts';
@@ -68,6 +69,7 @@ export interface WorkbenchStore {
   deletions: DeletionStore;
   subagents: SubagentStore;
   requests: RequestStore;
+  timed: TimedStore;
   resources: ReturnType<typeof createResourceStore>;
   bookmarks: {
     save(source: BookmarkSource, label: string): string;
@@ -109,7 +111,7 @@ export interface WorkbenchStore {
   saveBinding(id: string, binding: Binding): Conversation;
   setConversationState(id: string, change: { readiness?: Readiness; state?: NativeState; error?: string | null }): Conversation;
   setUsage(id: string, value: ConversationUsage): void;
-  enqueueOperation(input: OperationInput): { operation: Operation; created: boolean };
+  enqueueOperation(input: OperationInput, due?: Due): { operation: Operation; created: boolean };
   compactionResult(id: string, operationId: string): CompactResult | undefined;
   startCompaction(id: string, operationId: string): void;
   finishCompaction(operationId: string, result: CompactResult): void;
@@ -382,7 +384,9 @@ export function createWorkbenchStore(db: DatabaseSync, options: { now?: () => nu
       throw new StoreError('queue_entry_changed', 409);
     return row;
   };
+  const timed = createTimedStore(db, now, mutate);
   const store: WorkbenchStore = {
+    timed,
     deletions: createDeletionStore(db, event => options.onChange?.(event), now),
     subagents: createSubagentStore(db, event => options.onChange?.(event), now),
     requests: createRequestStore(db, event => options.onChange?.(event), now),
@@ -704,6 +708,7 @@ export function createWorkbenchStore(db: DatabaseSync, options: { now?: () => nu
           ? conversation.readiness === 'preparing' ? 'preparing' : 'blocked' : requested;
         const error = change.error === undefined || (conversation.forkPending && change.error === null) ? conversation.error : change.error;
         if (readiness === conversation.readiness && JSON.stringify(state) === JSON.stringify(conversation.state) && error === conversation.error) return conversation;
+        timed.releaseGuard(id, state);
         db.prepare('UPDATE workbench_conversations SET readiness=?,state_json=?,error=? WHERE id=?').run(readiness, JSON.stringify(state), error, id);
         // A native run Zhongshu did not start, such as an automation delivery, is new activity: the conversation moves up
         // the list like one the user just wrote in (ADR 0021, 2026-11-09). Runs Zhongshu starts were counted on acceptance.
@@ -740,7 +745,7 @@ export function createWorkbenchStore(db: DatabaseSync, options: { now?: () => nu
     finishCompaction(operationId, result) {
       db.prepare('UPDATE workbench_compactions SET result = ? WHERE id = ?').run(result, operationId);
     },
-    enqueueOperation(value) {
+    enqueueOperation(value, due) {
       const input = parse(operationInputSchema, value);
       if (input.type === 'message' && input.queuedInput) throw new StoreError('invalid_workbench_input', 400);
       const contentDigest = digest([input.conversationId, input.type, input.type === 'message' ? input.payload.text : input.payload.runId,
@@ -748,7 +753,7 @@ export function createWorkbenchStore(db: DatabaseSync, options: { now?: () => nu
       return mutate(changed => {
         const existing = operationRow(input.id);
         if (existing) {
-          if (existing.digest !== contentDigest) throw new StoreError('operation_id_conflict', 409);
+          if (due || existing.digest !== contentDigest) throw new StoreError('operation_id_conflict', 409);
           return { operation: operationFromRow(existing), created: false };
         }
         const conversation = requireConversation(input.conversationId);
@@ -762,7 +767,9 @@ export function createWorkbenchStore(db: DatabaseSync, options: { now?: () => nu
         const at = now();
         const task = db.prepare('SELECT task_id FROM codex_automation_runs WHERE id=? AND conversation_id=?').get(input.id, input.conversationId);
         db.prepare(`INSERT INTO workbench_operations(id,conversation_id,type,payload_json,digest,status,created_at,updated_at,automation_id)
-          VALUES(?,?,?,?,?,'queued',?,?,?)`).run(input.id, input.conversationId, input.type, JSON.stringify(input.payload), contentDigest, at, at, task?.task_id ?? null);
+          VALUES(?,?,?,?,?,?,?,?,?)`).run(input.id, input.conversationId, input.type, JSON.stringify(input.payload), contentDigest,
+            due ? 'dispatching' : 'queued', at, at, task?.task_id ?? null);
+        if (due) timed.claim(due, conversation, input, at);
         if (input.type === 'stop' && hasQueue(input.conversationId)) setPause(input.conversationId, 'stopped');
         changed(input.conversationId, undefined, 'state');
         return { operation: requireOperation(input.id), created: true };
@@ -836,6 +843,7 @@ export function createWorkbenchStore(db: DatabaseSync, options: { now?: () => nu
         if (operation.status === receipt.outcome && operation.runId === runId && operation.reason === reason) return operation;
         changed(operation.conversationId, undefined, 'state');
         db.prepare('UPDATE workbench_operations SET status=?,run_id=?,reason=?,updated_at=? WHERE id=?').run(receipt.outcome, runId, reason, now(), id);
+        if (operation.type === 'message') timed.settle(id, receipt.outcome, requireConversation(operation.conversationId));
         if (operation.type === 'message' && receipt.outcome === 'accepted') {
           db.prepare('UPDATE workbench_conversations SET last_activity_at=MAX(last_activity_at,?) WHERE id=?')
             .run(operation.createdAt, operation.conversationId);

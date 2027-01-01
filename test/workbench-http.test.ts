@@ -20,6 +20,37 @@ import { attentionSchema, changeEventSchema, conversationListSchema, conversatio
 const origin = 'https://workbench.example';
 const configuration = { modelId: 'synthetic-model', permissionId: 'workspace-write' };
 const nativeState: NativeState = { status: 'idle', pendingInputs: 0, configurationVerified: true };
+test('only the authenticated administrator can schedule plain text, revise or cancel it in the original thread', async t => {
+  const f = await fixture(t);
+  const conversation = f.seed();
+  const path = `/conversations/${conversation}/timed-messages`;
+  const body = { action: 'confirm', id: randomUUID(), version: 0, text: '  hello\n  早上好  ', dueAt: Date.now() + 60_000, timeZone: 'Asia/Shanghai' };
+  const post = (change: object) => f.request(path, { method: 'POST', body: { ...body, ...change } });
+  assert.equal((await f.request('/timed-messages', { authenticated: false })).status, 401);
+  assert.equal((await f.request(path, { method: 'POST', body, authenticated: false })).status, 401);
+  assert.equal((await f.request(path, { method: 'POST', body, headers: { 'x-csrf-token': '' } })).status, 403);
+  for (const patch of [{ text: ' /compact' }, { text: '/recall ABC' }, { text: '  ' }, { text: '\u0000' },
+    { text: 'a'.repeat(16001) }, { timeZone: 'Mars/Nowhere' }, { images: [] }, { repeat: true }, { target: 'new' },
+    { confirmedAt: 0 }, { action: 'propose' }, { version: -1 }]) assert.equal((await post(patch)).status, 400);
+  assert.equal((await post({ dueAt: Date.now() - 1 })).status, 409);
+  assert.equal((await post({})).status, 200);
+  assert.equal((await post({})).status, 409);
+  const state = await f.request(`/conversations/${conversation}/state`);
+  assert.equal(state.body.timedMessages[0].text, body.text);
+  assert.equal(state.body.timedMessages[0].state, 'pending');
+  assert.equal(state.body.operations.length, 0);
+  const agenda = await f.request('/timed-messages');
+  assert.equal(agenda.body.messages[0].id, body.id);
+  assert.ok(!JSON.stringify(agenda.body).includes('private-native-binding'));
+  assert.equal((await post({ version: 1, text: 'second' })).status, 200);
+  const cancel = { action: 'cancel', id: body.id, version: 1 };
+  assert.equal((await f.request(path, { method: 'POST', body: cancel })).status, 409);
+  assert.equal((await f.request(path, { method: 'POST', body: { ...cancel, version: 2 } })).status, 200);
+  assert.equal((await post({})).status, 409);
+  assert.equal((await f.request('/timed-messages')).body.messages.length, 0);
+  assert.deepEqual(f.submissions, []);
+});
+
 test('completed deletion is distinguishable from a missing draft or an unfinished deletion', async t => {
   const f = await fixture(t);
   const id = f.seed();

@@ -21,9 +21,9 @@ const workbenchLayers: Record<string, number> = {
   bindings: 1,
   gate: 2, ledger: 2, history: 2, live: 2,
   observation: 3, participant: 3,
-  creation: 4, execution: 4, queue: 4, readers: 4, transcript: 4, recall: 4, subagents: 4, requests: 4, workspaces: 4, lifecycle: 4,
+  creation: 4, execution: 4, timed: 4, queue: 4, readers: 4, transcript: 4, recall: 4, subagents: 4, requests: 4, workspaces: 4, lifecycle: 4,
 };
-const workbenchPeers = new Set(['observation>participant', 'lifecycle>subagents', 'lifecycle>readers', 'queue>execution']);
+const workbenchPeers = new Set(['observation>participant', 'lifecycle>subagents', 'lifecycle>readers', 'queue>execution', 'timed>execution']);
 const WORKBENCH_MODULE_LINES = 500;
 const workbenchModule = (path: string) => /^src\/server\/workbench\/([^/]+)\.ts$/.exec(path)?.[1];
 function workbenchLayer(path: string): number | undefined {

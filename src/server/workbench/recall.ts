@@ -15,7 +15,7 @@ type Deps = { store: WorkbenchStore; tasks: Tasks; bindings: Bindings; gate: Gat
 type Page = { cursor?: string; newer?: Page; revision?: string; mark?: string };
 type Location = { source: string; page: Page; match: number };
 type Resume = { query: Query; since?: number; directory?: string; page?: Page; skip?: string };
-type Line = { anchor: string; role: Role; text: string; at?: string };
+type Line = { anchor: string; role: Role; text: string; at?: string; confirmedAt?: string };
 type Chunk = { page: Page; older?: Page; lines: Line[] };
 type Turn = {
   operation: string; pages: number; calls: number; returned: number; busy: boolean;
@@ -69,7 +69,7 @@ export class Recall implements Participant {
       c.readiness !== 'ready' || c.forkPending || !c.state.configurationVerified ||
       c.state.status !== 'running' || !c.state.runId) denied();
     const input = ledger.latestAcceptedMessage(c.id);
-    if (!input || input.runId !== c.state.runId || store.isScheduledOperation(input.id)) denied();
+    if (!input || input.runId !== c.state.runId || store.isScheduledOperation(input.id) || store.timed.guarded() || store.timed.stamp(input.id)) denied();
     return { conversation: c, operation: input.id };
   }
 
@@ -156,6 +156,7 @@ class Visit {
       const at = message.sentAt ?? native.times?.get(item.id);
       const anchor = createHash('sha256').update(JSON.stringify([c.id, item.id, item.runId, item.kind, message.text])).digest('hex').slice(0, 20);
       lines.push({ anchor, role: item.kind, text: message.text,
+        ...(message.confirmedAt !== undefined && { confirmedAt: new Date(message.confirmedAt).toISOString() }),
         ...(at && at > 0 && at < 8.64e15 ? { at: new Date(at).toISOString() } : {}) });
     }
     // Following a hit back toward "latest" can otherwise skip a correction after the page boundary moves.

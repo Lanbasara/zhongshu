@@ -52,7 +52,7 @@ export class History {
   }
 
   /** Plain message text for explicit recall. Never materialize images, quoted data, skill instructions or tools. */
-  words(conversation: Conversation, item: NativeItem) {
+  words(conversation: Conversation, item: NativeItem): { text: string; sentAt?: number; confirmedAt?: number } | undefined {
     if (item.status !== 'completed' || item.automation) return;
     if (item.kind === 'assistant') {
       if (item.runId && this.store.isScheduledRun(conversation.id, item.runId)) return;
@@ -64,7 +64,8 @@ export class History {
     if (operation.conversationId === conversation.id) {
       if (operation.runId && item.runId && operation.runId !== item.runId) return;
     } else if (!this.inheritedOwner(conversation, item, operation)) return;
-    return { text: operation.payload.text, sentAt: operation.createdAt };
+    const stamp = this.store.timed.stamp(operation.id);
+    return { text: operation.payload.text, sentAt: operation.createdAt, ...(stamp && { confirmedAt: stamp.confirmedAt }) };
   }
 
   /** The same receipt and resource checks apply to an arriving item and a re-read page. */
@@ -78,6 +79,8 @@ export class History {
       item.images = operation.payload.images;
       item.references = operation.payload.references;
       if (this.store.isScheduledOperation(operation.id)) item.automation = { messageId: operation.id };
+      const stamp = this.store.timed.stamp(operation.id);
+      if (stamp) item.timed = stamp;
       return;
     }
     const source = this.inheritedOwner(conversation, item, operation);
