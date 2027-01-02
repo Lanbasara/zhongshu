@@ -21,7 +21,7 @@ Agent 在 Codex 或 DSH 的 shell 里运行 `sichen …`。人也可以在 DSH �
 
 ## Driving it with Harness
 
-遵循[共同入口](README.md#独立执行验收)。需要 [native 现场](README.md#native真实接入分支)的 DSH 0.2.2 及以上，以及操作者按 [README](../../README.md#sichen) 配好的 `agentTools`，再把 `sichen` 和令牌交给两边运行环境。在 Codex 重跑 S01、S03、S04、S06 和 S07，核对日程归属、原线程运行、任务卡结论以及 DSH 原有任务编号和历史。
+遵循[共同入口](README.md#独立执行验收)。需要 [native 现场](README.md#native真实接入分支)的 DSH 0.2.2 及以上，以及操作者按 [README](../../README.md#sichen) 配好的 `agentTools`，再把 `sichen` 和令牌交给两边运行环境。先在 Agent 实际执行命令的 shell（含登录 shell）运行 `command -v sichen` 和 `sichen --help`。仅在容器外直接检查 PATH 不能证明这一点。在 Codex 重跑 S01、S03、S04、S06 和 S07，核对日程归属、原线程运行、任务卡结论以及 DSH 原有任务编号和历史。
 
 1. **S07/S01/S04。** 在一个没有任何工作区约定的对话里，对 Agent 说"每个工作日 14:45 检查……，到某天为止，结果回到这段对话"。期望看到：
    - Agent 运行了 `sichen`，而不是原生 `schedule_create`；

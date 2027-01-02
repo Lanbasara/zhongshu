@@ -28,6 +28,7 @@ import { request, RequestError, readDraft, sameInput, saveDraft, sendRefused, ty
 import { sessionSchema } from '../shared/http.ts';
 import './workbench.css';
 import { Transcript, FilePicker } from './conversation-content.tsx';
+import { TimedStrip, TimedDialog, type TimedChoice } from './timed-messages.tsx';
 import { Composer } from './composer.tsx';
 import { conversationConfigurationLabel } from './conversation-configuration-label.ts';
 import { ConversationNavigation, ManageDialog, useSidebarWidth } from './conversation-navigation.tsx';
@@ -153,6 +154,8 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
   const [draftOwner, setDraftOwner] = useState<string>();
   const [creating, setCreating] = useState<DraftPage | undefined>(() => opened.kind === 'draft' ? { id: opened.id } : undefined);
   const [continuing, setContinuing] = useState<NewDraft[]>();
+  const [timed, setTimed] = useState<TimedChoice>();
+  useEffect(() => { setTimed(undefined); }, [selected, view]);
   const [bookmark, setBookmark] = useState<BookmarkTarget>();
   const [addedWorkspace,setAddedWorkspace]=useState<string>();
   const [pickingFile, setPickingFile] = useState(false);
@@ -1037,7 +1040,10 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
             onChange={planning.change} onChanged={() => scheduleRefresh(conversation.id)}/>}
           {conversation && snapshot?.conversation.id === conversation.id && !!snapshot.requests?.length && <ConversationRequests conversation={conversation} requests={snapshot.requests} csrf={csrf}
             report={report} onNotice={setError} onReload={() => { if (selected) void load(selected); }} onOpenAgent={agentId => openSubagents(agentId)}/>}
+          {snapshot?.conversation.id === selected && !!snapshot?.timedMessages?.length && !conversation?.archived &&
+            <TimedStrip entries={snapshot.timedMessages} select={entry => setTimed({ conversation: entry.conversationId, id: entry.id, text: entry.text, entry })}/>}
           {draftOwner === selected && !workspaceRemoved && !conversation?.archived && <Composer key={selected} conversation={selected} csrf={csrf} draft={draft} onChange={updateDraft}
+            onTime={usable && conversation?.id === selected ? () => setTimed({ conversation: selected, id: crypto.randomUUID(), text: draft.text, source: draft }) : undefined}
             canCompact={!!ready && conversation?.state.status === 'idle' && !queueing && !queue?.entries.length &&
               !planning.changing && !conversation.plan?.pending && !snapshot?.requests?.some(r => r.status === 'open')}
             onCompaction={title => { pushToast({ title }); scheduleRefresh(selected); }}
@@ -1062,7 +1068,20 @@ export function WorkbenchView({ csrf, logout, expired, busy, authError }: { csrf
     {managing && <ManageDialog conversation={managing} onForks={() => {forks.list(managing);setManaging(undefined);}} workspaceLabel={configuration?.workspaces.find(w => w.id === managing.workspaceId)?.label ?? configuration?.removedWorkspaces?.find(w => w.id === managing.workspaceId)?.label ?? '未登记工作区'}
       csrf={csrf} close={() => setManaging(undefined)} changed={message => { pushToast({ title: message }); refreshNavigation(); }} report={report}/>}
     {continuing && <ContinueDrafts drafts={continuing} workspaces={configuration?.workspaces ?? []} onClose={() => setContinuing(undefined)} onOpen={id => { setContinuing(undefined); openDraft({ id }); }}/>}
+    {timed && timed.conversation === selected && conversation?.id === selected && <TimedDialog key={timed.id} choice={timed}
+      title={conversation.title} csrf={csrf} available={!!usable} report={report} close={() => setTimed(undefined)}
+      finish={title => {
+        if (selectedRef.current !== timed.conversation) return;
+        if (title) {
+          if (timed.source && timed.source === draftRef.current) updateDraft({ text: '' });
+          setTimed(undefined);
+          pushToast({ title });
+        }
+        scheduleRefresh(timed.conversation, true, 'state');
+      }}/>}
     {bookmark && <Bookmarks target={bookmark} workspaces={configuration?.workspaces ?? []} csrf={csrf} report={report}
+      schedule={usable && selected && bookmark !== 'list' && bookmark.conversationId === selected
+        ? text => { setBookmark(undefined); setTimed({ conversation: selected, id: crypto.randomUUID(), text }); } : undefined}
       close={() => setBookmark(undefined)}
       saved={() => { setBookmark(undefined); pushToast({ title: '已留到下次', action: { label: '查看', run: () => setBookmark('list') } }); }}
       original={(id, turn) => {

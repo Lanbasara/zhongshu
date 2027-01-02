@@ -5,7 +5,7 @@
  * The fixture database outlives the app so a separate CLI can finish synthetic
  * work while the app is down. This does not prove native Harness execution.
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { constants, existsSync, lstatSync, mkdirSync, openSync, closeSync, readFileSync, readdirSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
@@ -32,6 +32,7 @@ import { createPush } from '../../src/server/push.ts';
 import { createHarnessAccounts } from '../../src/server/harness-accounts.ts';
 import { createAgentNotifications } from '../../src/server/agent-notifications.ts';
 import { createAutomations } from '../../src/server/automations.ts';
+import { sichenRoutes } from '../../src/server/sichen-api.ts';
 import { createAgentTools } from '../../src/server/agent-tools.ts';
 import { itemSchema, stateSchema, subagentStatusSchema, teamSchema, usageSchema } from '../../src/shared/workbench.ts';
 import { writeReaderDocuments } from './reader-documents.ts';
@@ -44,6 +45,7 @@ const cliSchema = z.object({
     'turns','reject-fork','lose-fork','wait-for-approval','unverified-turn','interrupt']),
   root: z.string().min(1).max(4096).refine(isAbsolute),
   port: z.coerce.number().int().min(1024).max(65535).default(4391),
+  sichenPort: z.coerce.number().int().min(1024).max(65535).optional(),
   historyPort: z.coerce.number().int().min(1024).max(65535).optional(),
   title: z.string().min(1).max(200).optional(),
   count: z.coerce.number().int().min(1).max(200_000).default(650),
@@ -82,14 +84,15 @@ function privateFile(path: string): void {
 }
 
 async function main() {
-  const args = parseArgs({ options: { root: { type: 'string' }, port: { type: 'string' }, historyPort: { type: 'string' }, title: { type: 'string' }, count: { type: 'string' }, chars: { type: 'string' }, 'storage-budget': { type: 'string' }, stepStatus: { type: 'string' }, empty: { type: 'boolean' }, documents: { type: 'boolean' }, help: { type: 'boolean' } }, allowPositionals: true, strict: true });
+  const args = parseArgs({ options: { root: { type: 'string' }, port: { type: 'string' }, historyPort: { type: 'string' }, sichenPort: { type: 'string' }, title: { type: 'string' }, count: { type: 'string' }, chars: { type: 'string' }, 'storage-budget': { type: 'string' }, stepStatus: { type: 'string' }, empty: { type: 'boolean' }, documents: { type: 'boolean' }, help: { type: 'boolean' } }, allowPositionals: true, strict: true });
   if (args.values.help) {
-    console.log(`node test/support/feature-fixture.ts <${cliSchema.shape.command.options.join('|')}> --root ABSOLUTE_DIRECTORY [--port 4391] [--historyPort PORT] [--title TITLE] [--count 650 --chars 80] [--storage-budget 16GiB] [--stepStatus running|completed|failed|unknown] [--empty] [--documents]`);
+    console.log(`node test/support/feature-fixture.ts <${cliSchema.shape.command.options.join('|')}> --root ABSOLUTE_DIRECTORY [--port 4391] [--historyPort PORT | --sichenPort PORT] [--title TITLE] [--count 650 --chars 80] [--storage-budget 16GiB] [--stepStatus running|completed|failed|unknown] [--empty] [--documents]`);
     return;
   }
   if (args.positionals.length !== 1) throw new Error('one_command_required');
   const { 'storage-budget': storageBudget, ...values } = args.values;
   const input = cliSchema.parse({ command: args.positionals[0], ...values, ...(storageBudget === undefined ? {} : { storageBudget }) });
+  if (input.sichenPort && input.historyPort) throw new Error('choose_one_tool_service');
   const info = lstatSync(input.root);
   if (!info.isDirectory() || info.isSymbolicLink() || (info.mode & 0o077) || (process.getuid && info.uid !== process.getuid())) throw new Error('root_must_be_owned_private_directory');
   const root = realpathSync(input.root);
@@ -147,6 +150,7 @@ async function main() {
         return;
       } else if (input.command === 'inspect') {
         console.log(JSON.stringify(all().filter(value => !input.title || value.title === input.title).map(value => ({ id: value.id, title: value.title, harnessId: value.harnessId, configuration: value.configuration, state: value.state, submitCalls: value.submitCalls, stopCalls: value.stopCalls, operationIds: value.submissions.map(item => item.id), rejectedOperationIds: value.rejectedOperationIds, nextReceipt: value.rejectNext ? 'rejected' : value.unknownReceipt ? 'unknown' : 'accepted', revision: value.revision, historyCount: value.items.length, offline: value.offline,
+          inputHashes: value.submissions.map(item => createHash('sha256').update(item.text).digest('hex')),
           subagents: value.subagents.map(agent => ({ id: agent.id, name: agent.name, status: agent.status })), subagentStopCalls: value.subagentStopCalls, nextSubagentStopReceipt: value.unknownSubagentStop ? 'unknown' : 'accepted' }))));
         return;
       } else {
@@ -479,12 +483,6 @@ async function main() {
   const store = createWorkbenchStore(db, { onChange: event => transport?.changed(event), storageBudget: parseStorageBudget(input.storageBudget) });
   const adapters = new Map<HarnessId, HarnessAdapter>([['codex', adapter('codex')], ['dsh', adapter('dsh')]]);
   const workbench = new Workbench(store, workspaces, adapters, registry);
-  const historyKey = randomUUID();
-  const tools = input.historyPort ? createAgentTools({ token: randomUUID(), port: input.historyPort, version: 'fixture',
-    notify: () => ({ refused: 'offline' }), record: () => ({ refused: 'offline' }),
-    history: { workbench, grants: [{ workspaceId: 'a', token: historyKey }] } }) : undefined;
-  const historyFile = join(root, 'history-token');
-  let issued = false;
   transport = createWorkbenchHttp(workbench);
   const origin = 'http://127.0.0.1:' + input.port;
   // The same private routes as the product (main.ts), so every page loads. The stand-in Harnesses have no accounts,
@@ -495,6 +493,15 @@ async function main() {
   const accounts = createHarnessAccounts([...adapters.values()], { notify: () => {}, log: () => {} });
   const notifications = createAgentNotifications(db, { push: () => {}, title: id => store.getConversation(id)?.title });
   const automations = createAutomations(db, workbench, adapters, notifications, () => {});
+  // Supply exactly the explicitly requested local tool, with a disposable key outside the workspace.
+  const port = input.historyPort ?? input.sichenPort;
+  const key = randomUUID();
+  const keyFile = join(root, input.historyPort ? 'history-token' : 'sichen-token');
+  const tools = port ? createAgentTools({ token: input.sichenPort ? key : randomUUID(), port, version: 'fixture',
+    notify: () => ({ refused: 'offline' }), record: () => ({ refused: 'offline' }),
+    ...(input.sichenPort ? { routes: sichenRoutes({ workbench, operations: automations.operations, version: 'fixture' }) }
+      : { history: { workbench, grants: [{ workspaceId: 'a', token: key }] } }) }) : undefined;
+  let issued = false;
   let app: Awaited<ReturnType<typeof buildApp>> | undefined;
   let stopping = false;
   const stop = async () => {
@@ -502,7 +509,7 @@ async function main() {
     const timeout = setTimeout(() => process.exit(1), 10_000).unref();
     try {
       await tools?.close();
-      if (issued) unlinkSync(historyFile);
+      if (issued) unlinkSync(keyFile);
       automations.close(); accounts.close(); push.close(); transport!.close(); await plugins.close(); await workbench.close(); await app?.close();
       db.close(); native.close(); unlinkSync(lock); clearTimeout(timeout); console.log(JSON.stringify({ event: 'stopped', pid: process.pid }));
     }
@@ -522,7 +529,7 @@ async function main() {
     await workbench.start(); accounts.start(); await automations.start();
     if (tools) {
       await tools.listen();
-      writeFileSync(historyFile, historyKey, { flag: 'wx', mode: 0o600 });
+      writeFileSync(keyFile, key, { flag: 'wx', mode: 0o600 });
       issued = true;
     }
     await app.listen({ host: '127.0.0.1', port: input.port });

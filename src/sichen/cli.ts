@@ -7,7 +7,11 @@ import { parseArgs } from 'node:util';
 import { check, parseWeekdays, realClock, realDate, zoned, type Rule, type When } from './time.ts';
 import { DEFAULT_TOKEN_FILE, DEFAULT_URL, PROTOCOL_HEADER, SICHEN_PROTOCOL, ZONE_HEADER, type SichenError, type SichenTask, type Target, type TimelineKind } from './protocol.ts';
 
-const HELP = `司辰 sichen：定时任务与日历条目（中书的时间模块）
+const HELP = `司辰 sichen · 本对话定时消息、自动任务与日历条目
+
+  sichen message propose --at "YYYY-MM-DD HH:mm" --text "待发原话" [--tz Asia/Shanghai]
+  在原对话稍后问一句、发原话或继续讨论，用此命令仅代拟一次。用户在工作台确认后才生效。
+  保留指定文字，不附背景、卡片或工具要求。代拟失败时请用户点「定时发送」。需要独立执行或重复运行时再用 schedule。
 
 用法：
   sichen schedule add <名称> (--prompt <文本> | --prompt-file <文件>) <时间> [--to 本对话|新对话|首次新开]
@@ -39,7 +43,7 @@ const HELP = `司辰 sichen：定时任务与日历条目（中书的时间模�
 加 --json 输出给程序读的格式。出错时退出码非 0，并说明原因。`;
 
 const flags = {
-  prompt: { type: 'string' }, 'prompt-file': { type: 'string' }, at: { type: 'string' }, every: { type: 'string' }, time: { type: 'string' },
+  text: { type: 'string' }, prompt: { type: 'string' }, 'prompt-file': { type: 'string' }, at: { type: 'string' }, every: { type: 'string' }, time: { type: 'string' },
   monthly: { type: 'string' }, months: { type: 'string' }, cron: { type: 'string' }, from: { type: 'string' }, until: { type: 'string' },
   'no-until': { type: 'boolean' }, tz: { type: 'string' }, to: { type: 'string' }, preset: { type: 'string' }, name: { type: 'string' },
   state: { type: 'string' }, date: { type: 'string' }, link: { type: 'string' }, detail: { type: 'string' }, id: { type: 'string' },
@@ -144,6 +148,25 @@ async function call(path: string, init: { method?: string; body?: unknown; value
 }
 function print(values: Values, data: unknown, text: string) { process.stdout.write((values.json ? JSON.stringify(data, null, 2) : text) + '\n'); }
 
+function currentSession() {
+  const harness = process.env.CODEX_THREAD_ID || process.env.ZHONGSHU_POWER === 'codex' ? 'codex' : 'dsh';
+  const session = harness === 'codex' ? process.env.CODEX_THREAD_ID : process.env.DSH_SESSION_ID;
+  return { harness, session };
+}
+
+async function propose(action: string | undefined, args: string[], values: Values) {
+  if (action !== 'propose' || args.length || !values.text?.trim() || !values.at ||
+    Object.keys(values).some(key => !['text', 'at', 'tz', 'json'].includes(key)))
+    throw new Stop('只能代拟本对话的一条原话。用 sichen message propose --at "YYYY-MM-DD HH:mm" --text "待发原话"');
+  const { harness, session } = currentSession();
+  if (!session) throw new Stop('代拟需要在当前 Codex 或 DSH 对话中运行。');
+  const { rule, timeZone } = whenFrom(values, true)!;
+  if (rule.kind !== 'once') throw new Stop('只支持一次。');
+  const data = await call('/sichen/v1/message/propose', { values, body: {
+    harness, session, cwd: process.cwd(), text: values.text, date: rule.date, clock: rule.time, timeZone } });
+  print(values, data, `已代拟 ${rule.date} ${rule.time}（${timeZone}）的本对话消息，尚未预约。请本人在输入框上方确认。`);
+}
+
 async function schedule(action: string | undefined, args: string[], values: Values): Promise<void> {
   const timeZone = zone(values);
   const id = () => { if (!args[0]) throw new Stop('缺少任务编号。请用 sichen schedule list 查看。'); return encodeURIComponent(args[0]); };
@@ -153,8 +176,7 @@ async function schedule(action: string | undefined, args: string[], values: Valu
       if (!args[0]) throw new Stop('缺少任务名称：sichen schedule add <名称> …');
       const rule = checked(whenFrom(values, true))!;
       const to = targetFrom(values.to);
-      const harness = process.env.CODEX_THREAD_ID || process.env.ZHONGSHU_POWER === 'codex' ? 'codex' : 'dsh';
-      const session = harness === 'codex' ? process.env.CODEX_THREAD_ID : process.env.DSH_SESSION_ID;
+      const { harness, session } = currentSession();
       if (to === 'here' && !session) throw new Stop('“本对话”需要在 Codex 或 DSH 对话里运行（缺少 CODEX_THREAD_ID 或 DSH_SESSION_ID）。');
       const data = await call('/sichen/v1/schedule/add', { values, body: { name: args[0], prompt: promptFrom(values, true), when: rule, to, ...(harness === 'codex' ? { harness } : {}), ...(to === 'here' ? { session } : {}), cwd: process.cwd(), ...(values.preset ? { preset: values.preset } : {}) } });
       const task = data.task as SichenTask;
@@ -242,10 +264,12 @@ export async function main(argv: string[]): Promise<void> {
   if (values.help || !positionals.length) { process.stdout.write(HELP + '\n'); return; }
   const [group, action, ...rest] = positionals;
   try {
-    if (group === 'schedule') await schedule(action, rest, values);
+    if (group === 'message') await propose(action, rest, values);
+    else if (values.text !== undefined) throw new Stop('--text 只用于 message propose。');
+    else if (group === 'schedule') await schedule(action, rest, values);
     else if (group === 'timeline') await timeline(action, rest, values);
     else if (group === 'doctor') await doctor(values);
-    else throw new Stop(`没有“${group}”这类命令。可用：schedule、timeline、doctor。`);
+    else throw new Stop(`没有“${group}”这类命令。可用：message、schedule、timeline、doctor。`);
   } catch (error) {
     if (!(error instanceof Stop)) throw error;
     process.stderr.write(`${error.message}\n${error.details.map(line => `  - ${line}`).join('\n')}${error.details.length ? '\n' : ''}`);

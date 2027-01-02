@@ -17,6 +17,7 @@ export type ComposerViewProps = {
   configurationControls?: ReactNode;
   /** Extra controls after the configuration summary, such as the Plan toggle. */
   toolbarExtras?: ReactNode;
+  beforeSend?: ReactNode;
 };
 
 /** Presentation only: the caller owns submission, upload and persistence decisions. */
@@ -85,6 +86,7 @@ export function ComposerView(props: ComposerViewProps) {
         {props.configurationControls ?? <Information label="当前对话配置" summary={<span>{model}{reasoningEffort && <> · {reasoningEffort}</>}</span>}><dl><div><dt>模型</dt><dd>{model}</dd></div>{reasoningEffort && <div><dt>思考深度</dt><dd>{reasoningEffort}</dd></div>}{props.agentPreset && <div><dt>Agent 预设</dt><dd>{props.agentPreset}</dd></div>}<div><dt>权限</dt><dd>{permission}</dd></div></dl><p>{configurationNote}</p></Information>}
         {props.toolbarExtras}
         <span className="writing-spacer"/>
+        {props.beforeSend}
         {running && <span className="sr-only" role="status">执行中</span>}
         {running && <motion.button className="writing-stop" type="button" aria-label="停止当前轮" title="停止当前轮" disabled={sending}
           onClick={onStop} whileTap={reduce ? undefined : { scale: .92 }} transition={transitions.state}>

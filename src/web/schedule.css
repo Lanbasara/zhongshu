@@ -18,6 +18,8 @@
 
 .sch-kind { display:inline-block; width:10px; height:10px; border-radius:3px; flex:none; }
 .sch-kind-agent { background:var(--zs-accent); }
+.sch-kind-message { border:1.5px solid var(--zs-accent); border-radius:50%; }
+.sch-blk-message { border-left:2px solid var(--zs-accent); background:var(--zs-accent-soft); color:var(--zs-accent-text); }
 .sch-kind-action { background:#e39a2d; }
 .sch-kind-event { background:#b9bcc2; }
 .sch-kind-decision, .sch-kind-research { background:var(--zs-status-unread); border-radius:50%; }

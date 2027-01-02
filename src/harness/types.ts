@@ -42,6 +42,8 @@ export type NativeItem = {
   plan?: true;
   /** A message an automation delivered (ADR 0021); `messageId` matches the delivery receipt when the Harness reports one. */
   automation?: { messageId?: string };
+  /** Zhongshu metadata only. Never part of the native input. */
+  timed?: { confirmedAt: number; sentAt: number };
 };
 /** When a native automation fires (ADR 0021). Instants are UTC RFC 3339; clock rules carry an IANA zone. */
 export type AutomationTiming =

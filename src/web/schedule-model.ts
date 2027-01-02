@@ -3,6 +3,7 @@
  * Dates are the viewer's local calendar days. Daily and weekly tasks are expanded in their own time zone; other
  * recurring rules show only the occurrence the Harness reports, so nothing here guesses a native rule.
  */
+import type { TimedMessage } from '../shared/timed-messages.ts';
 import type { AgentNotificationView, AutomationView, TimelineEntry } from '../shared/automations.ts';
 import type { WorkbenchConfiguration } from '../shared/workbench.ts';
 import { conversationConfigurationLabel } from './conversation-configuration-label.ts';
@@ -10,7 +11,7 @@ import { describe, fromNative, upcoming, validZone, zoned, zonedInstant, type Wh
 
 export { zonedInstant };
 
-export type ItemKind = 'agent' | 'action' | 'event' | 'decision' | 'research';
+export type ItemKind = 'message' | 'agent' | 'action' | 'event' | 'decision' | 'research';
 /** `overdue`: an action of the user's whose time passed; nothing here knows whether it was done. */
 export type ItemStatus = 'done' | 'running' | 'next' | 'todo' | 'paused' | 'overdue';
 export type ScheduleItem = {
@@ -61,7 +62,7 @@ function occurrencesFor(task: AutomationView, rule: When, from: string, to: stri
   return occurrences;
 }
 /** Items of all tasks and timeline entries between two local dates, inclusive. */
-export function scheduleItems(input: { automations: AutomationView[]; timeline: TimelineEntry[]; notifications: AgentNotificationView[]; from: string; to: string; now: number }): ScheduleItem[] {
+export function scheduleItems(input: { messages?: TimedMessage[]; automations: AutomationView[]; timeline: TimelineEntry[]; notifications: AgentNotificationView[]; from: string; to: string; now: number }): ScheduleItem[] {
   const items: ScheduleItem[] = [];
   const viewerZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const at = (instant: number) => { const date = new Date(instant); return { date: localDate(date), time: localTime(date), at: instant }; };
@@ -108,6 +109,14 @@ export function scheduleItems(input: { automations: AutomationView[]; timeline: 
     }
   }
   if (next) { const item = items.find(entry => entry.key === next!.key); if (item) item.status = 'next'; }
+  for (const message of input.messages ?? []) {
+    const when = at(message.sentAt ?? message.dueAt);
+    if (message.state === 'proposal' || !inRange(when.date)) continue;
+    const label = { missed: '已错过', pending: message.dueAt <= input.now ? '等候发送' : '待发送',
+      sending: '发送中', unknown: '回执待核实', sent: '已发送' }[message.state];
+    items.push({ key: 'message:' + message.id, ...when, kind: 'message', title: message.text, detail: label + ' · 查看原对话',
+      conversationId: message.conversationId, status: message.state === 'sent' ? 'done' : message.state === 'missed' ? 'overdue' : 'todo' });
+  }
   for (const entry of input.timeline) {
     let date = entry.date; let time = entry.time; let instant: number | undefined;
     if (entry.time && entry.tz && validZone(entry.tz)) { const local = at(zonedInstant(entry.date, entry.time, entry.tz)); date = local.date; time = local.time; instant = local.at; }

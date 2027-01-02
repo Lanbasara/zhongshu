@@ -1,6 +1,8 @@
 // Layer 4 (ADR 0024): sending, stopping and reconciling operations (ADR 0004), plus Plan mode and skills.
 // An operation is persisted before dispatch; an unknown receipt is settled by native reads, never by resending.
-import type { Receipt } from '../../harness/types.ts';
+import { randomUUID } from 'node:crypto';
+import type { Due } from '../timed-message-store.ts';
+import type { HarnessAdapter, Receipt } from '../../harness/types.ts';
 import { nativeText } from '../../shared/content.ts';
 import { imageUploadLimit, messageImageLimit } from '../../shared/image-limits.ts';
 import type { CompactResult, WorkbenchItem } from '../../shared/workbench.ts';
@@ -128,13 +130,8 @@ export class Execution implements Participant {
         if (!conversation.binding || this.bindings.workspaceUnavailable(conversation.workspaceId) ||
           this.gate.executionBlocked(conversation.cwd) || !this.store.claimOperation(id)) return;
         claimed = true;
-        let receipt: Receipt;
-        try {
-          receipt = operation.type === 'message'
-            ? await adapter.submit(conversation.binding, this.messageInput(operation))
-            : await adapter.stop(conversation.binding, operation.payload.runId);
-        } catch { receipt = { outcome: 'unknown', reason: 'native_receipt_unknown' }; }
-        this.store.settleOperation(id, receipt); claimed = false;
+        await this.sendClaimed(operation, conversation, adapter);
+        claimed = false;
         if (!this.tasks.closed) await this.observation.sync(conversation.id);
       } catch {
         if (claimed) this.store.settleOperation(id, { outcome: 'unknown', reason: 'native_receipt_unknown' });
@@ -149,6 +146,36 @@ export class Execution implements Participant {
     void task.then(settled, settled);
     return task;
   }
+  /** Both entry points use the same native input, receipt handling and recovery. */
+  private async sendClaimed(operation: Operation, conversation: Conversation, adapter: HarnessAdapter) {
+    let receipt: Receipt;
+    try {
+      receipt = operation.type === 'message'
+        ? await adapter.submit(conversation.binding!, this.messageInput(operation))
+        : await adapter.stop(conversation.binding!, operation.payload.runId);
+    } catch { receipt = { outcome: 'unknown', reason: 'native_receipt_unknown' }; }
+    this.store.settleOperation(operation.id, receipt);
+  }
+
+  /** No await or queued operation between the final checks and the one-way handoff. */
+  async sendTimed(c: Conversation, due: Due) {
+    this.tasks.assertOpen();
+    this.gate.assertDispatchable(c);
+    const adapter = this.bindings.adapter(c);
+    if (this.gate.busy(c.id) || !this.observation.messageAllowed(c)) return;
+    const { operation } = this.store.enqueueOperation({ id: randomUUID(), conversationId: c.id,
+      type: 'message', payload: { text: due.body } }, due);
+    this.gate.occupy(c.id);
+    try {
+      try { await this.sendClaimed(operation, c, adapter); }
+      catch { this.store.settleOperation(operation.id, { outcome: 'unknown', reason: 'native_receipt_unknown' }); }
+      if (!this.tasks.closed) await this.observation.sync(c.id);
+    } finally {
+      this.gate.vacate(c.id);
+      this.observation.release(c.id);
+    }
+  }
+
   /** Settle unknown message receipts from what the latest page and live items show. */
   private enrichReceipts(id: string): void {
     const pending = this.store.listOperations({ conversationId: id, status: 'unknown', order: 'desc', limit: 100 });

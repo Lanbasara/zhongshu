@@ -24,12 +24,14 @@ import type { Caller, Continue, Query } from '../zhongshu/protocol.ts';
 import type { SaveBookmark } from '../shared/bookmarks.ts';
 import { Requests } from './workbench/requests.ts';
 import { Subagents } from './workbench/subagents.ts';
+import type { TimedCommand, TimedDraft } from '../shared/timed-messages.ts';
+import { Timed } from './workbench/timed.ts';
 import { Tasks } from './workbench/tasks.ts';
 import { Transcript } from './workbench/transcript.ts';
 import { Workspaces } from './workbench/workspaces.ts';
 
 type Desks = {
-  creation: Creation; execution: Execution; queue: Queue; readers: Readers; transcript: Transcript; recall: Recall;
+  creation: Creation; execution: Execution; timed: Timed; queue: Queue; readers: Readers; transcript: Transcript; recall: Recall;
   subagents: Subagents; requests: Requests; workspaces: Workspaces; lifecycle: Lifecycle;
 };
 
@@ -62,6 +64,7 @@ export class Workbench {
     this.desks = {
       creation: new Creation({ ...base, observation }),
       execution,
+      timed: new Timed({ ...base, observation, ledger, execution }),
       queue: new Queue({ ...base, observation, execution }),
       readers,
       transcript: new Transcript({ ...base, history, observation }),
@@ -75,7 +78,7 @@ export class Workbench {
     // too, sub-agents and requests follow. After a settled sync queued operations go out before the queue head.
     observation.connect(
       { recover: id => this.desks.execution.reconcile(id), prepare: conversation => this.desks.creation.prepare(conversation) },
-      [this.desks.execution, this.desks.queue, this.desks.subagents, this.desks.requests, this.desks.readers, this.desks.recall],
+      [this.desks.execution, this.desks.queue, this.desks.timed, this.desks.subagents, this.desks.requests, this.desks.readers, this.desks.recall],
     );
   }
 
@@ -91,6 +94,7 @@ export class Workbench {
       this.store.subagents.recoverDispatching();
       this.store.requests.recoverDispatching();
       this.observation.restorePending();
+      this.desks.timed.start();
       this.ensureSweep();
     });
   }
@@ -112,6 +116,7 @@ export class Workbench {
     if (this.closing) return this.closing;
     this.tasks.close();
     if (this.sweepTimer) clearInterval(this.sweepTimer);
+    this.desks.timed.close();
     this.desks.requests.close();
     this.closing = (async () => {
       this.observation.disposeAll();
@@ -146,7 +151,7 @@ export class Workbench {
       state: { ...conversation.state, configurationVerified: false } };
     else if (!this.bindings.configured(conversation)) { try { this.bindings.adapter(conversation); } catch { conversation = this.bindings.conversation(id); } }
     const { history, items, runIds } = this.observation.view(id, direct);
-    return { conversation, history, turnFiles: this.store.readTurnFiles(id, runIds),
+    return { conversation, history, timedMessages: this.store.timed.list(id), turnFiles: this.store.readTurnFiles(id, runIds),
       operations: this.store.listOperations({ conversationId: id, order: 'desc', limit: 100 }), queue: this.desks.queue.view(id), requests: this.desks.requests.list(id),
       ...(this.desks.execution.planReady(conversation, items) ? { planReady: { runId: conversation.state.runId! } } : {}),
       revision: this.store.version(), live: this.observation.liveCursor() };
@@ -200,6 +205,10 @@ export class Workbench {
   }
 
   // Sending, stopping, Plan and skills.
+  changeTimedMessage(id: string, input: TimedCommand) { this.desks.timed.change(id, input); }
+  proposeTimedMessage(workspaceId: string, harness: HarnessId, session: string, draft: TimedDraft) {
+    return this.desks.timed.propose(workspaceId, harness, session, draft);
+  }
   enqueue(input: OperationInput) { return this.desks.execution.enqueue(input); }
   compact(id: string, operationId: string) { return this.desks.execution.compact(id, operationId); }
   reconcile(id: string): Promise<void> { return this.desks.execution.reconcile(id); }

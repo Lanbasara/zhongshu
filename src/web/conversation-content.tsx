@@ -89,7 +89,7 @@ export function Message({ item, conversation, onQuote, onOpenLink, forkAction, o
   return <article ref={ref} tabIndex={-1} className={`message message-${item.kind}`} data-message-id={item.id} data-status={item.status}>
     {item.kind === 'notice' && <Info size={14} className="message-notice-icon" aria-hidden="true"/>}
     <div className="message-body">
-      {item.kind === 'user' ? <div className={`message-bubble${item.automation ? ' message-automation' : ''}`}>
+      {item.kind === 'user' ? <div className="user-message-content"><div className={`message-bubble${item.automation ? ' message-automation' : ''}`}>
         {item.automation ? <>
           {reminders ? <>
             {reminders.map((reminder, index) => <Fragment key={index}>
@@ -104,6 +104,11 @@ export function Message({ item, conversation, onQuote, onOpenLink, forkAction, o
         </> : <div className="message-text">{item.text}</div>}
         {item.images?.length ? <div className="message-images">{item.images.map(image => <ImageView key={image.id} src={imageUrl(conversation, image)} alt={image.name}/>)}</div> : null}
         {item.references?.length ? <div className="message-references">{item.references.map((reference, index) => <div key={index} className="reference-card">{reference.type === 'file' ? <><FileText size={14}/><span>{reference.path}<small>工作区原文件</small></span></> : <><Quote size={14}/><blockquote>{reference.text}<small>引用消息片段</small></blockquote></>}</div>)}</div> : null}
+      </div>
+        {item.timed && <div className="timed-stamp"><Clock size={12} aria-hidden="true"/>
+          <span>定时发送 · {new Date(item.timed.sentAt).toLocaleString('zh-CN', { dateStyle: 'short', timeStyle: 'short' })}</span>
+          <span>确认于 {new Date(item.timed.confirmedAt).toLocaleString('zh-CN', { dateStyle: 'short', timeStyle: 'short' })}</span>
+        </div>}
       </div> : <>
         {item.plan ? <div className="message-plan"><div className="message-plan-head"><ClipboardList size={13} aria-hidden="true"/>计划</div>{body}</div> : body}
         {item.images?.length ? <div className="message-images">{item.images.map(image => <ImageView key={image.id} src={imageUrl(conversation, image)} alt={image.name}/>)}</div> : null}

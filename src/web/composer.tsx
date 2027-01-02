@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { FileText, ImagePlus, LoaderCircle, Quote, RotateCcw, X } from 'lucide-react';
+import { Clock3, FileText, ImagePlus, LoaderCircle, Quote, RotateCcw, X } from 'lucide-react';
 import { request, RequestError, type Draft } from './workbench-client.ts';
 import { isCompactCommand, skillCatalogSchema, skillLabelText, skillLimit, type SkillReference } from '../shared/content.ts';
 import { compactResponseSchema, type ConversationUsage } from '../shared/workbench.ts';
@@ -8,10 +8,11 @@ import { removeUpload, trackImageWrite, uploadDrafts, type UploadDraft } from '.
 
 import { attachmentBytes, compressionLabel, imageUploadProblem, sendImage, stageImages, uploadImage } from './image-uploads.ts';
 
+import { IconButton } from './ui/controls.tsx';
 import { ComposerView } from './patterns/composer.tsx';
 import { ComposerUsage, SkillEditor } from './patterns/composer-extras.tsx';
 
-type Props = { conversation: string; csrf: string; draft: Draft; onChange(draft: Draft, requireDurable?: boolean): boolean; onSend(): void; onStop(): void; onFiles(): void; ready: boolean; sending: boolean; running: boolean; queueing: boolean; queue?: ReactNode; model: string; reasoningEffort?: string; agentPreset?: string; permission: string; configurationNote: string; skillsEnabled: boolean; usage?: ConversationUsage; toolbarExtras?: ReactNode };
+type Props = { onTime?(): void; conversation: string; csrf: string; draft: Draft; onChange(draft: Draft, requireDurable?: boolean): boolean; onSend(): void; onStop(): void; onFiles(): void; ready: boolean; sending: boolean; running: boolean; queueing: boolean; queue?: ReactNode; model: string; reasoningEffort?: string; agentPreset?: string; permission: string; configurationNote: string; skillsEnabled: boolean; usage?: ConversationUsage; toolbarExtras?: ReactNode };
 type Upload = UploadDraft & { status: 'uploading' | 'failed' };
 export function Composer(props: Props & { canCompact: boolean; onCompaction(notice: string): void }) {
   const { conversation, csrf, draft, onChange, onSend, onStop, onFiles, ready, sending, running, queueing, queue, model, reasoningEffort, permission, configurationNote } = props;
@@ -134,7 +135,9 @@ export function Composer(props: Props & { canCompact: boolean; onCompaction(noti
   }
   const hasContent = draft.text.trim() || draft.images?.length || draft.references?.length;
   const disabled = sending || compacting || (compact && blocked) || (!ready && !draft.pending) || !hasContent || !uploadsReady || staging || uploads.length > 0;
-  return <ComposerView value={draft.text} onChange={text => edit(text, [])}
+  const textOnly = !compact && !draft.pending && !draft.images?.length && !draft.references?.length && !draft.skills?.length && !uploads.length;
+  return <ComposerView beforeSend={props.onTime && <IconButton label="定时发送" tooltip={textOnly ? '定时发送' : '定时发送仅支持纯文字'}
+      disabled={!textOnly || sending || staging || !uploadsReady} onClick={props.onTime}><Clock3 size={17}/></IconButton>} value={draft.text} onChange={text => edit(text, [])}
     renderEditor={editor => <SkillEditor editor={editor} spans={draft.skills} compact={{ blocked }}
       picker={props.skillsEnabled ? { load: loadSkills, format: skillLabelText, limit: skillLimit } : undefined} onEdit={edit}/>}
     footerDetails={props.usage && <ComposerUsage usage={props.usage}/>} toolbarExtras={props.toolbarExtras}

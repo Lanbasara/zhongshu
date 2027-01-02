@@ -10,6 +10,7 @@
 | 登录、刷新、退出、密码重置后失效 | [access](access.md)：A01–A05 | 真实应用、两个独立浏览器上下文 |
 | 独立草稿、首发创建、默认回退、思考深度、核对首发与对话分叉 | [conversations](conversations.md) 的 C01–C15 | fixture。C05/C08/C09 原生分支需真实 Harness，C15 覆盖 Codex 与 DSH |
 | 工作区分组、侧栏调整、搜索与跳转、重命名、归档、删除、存储预算与未读同步 | [conversation-management](conversation-management.md)：M01–M10 | fixture、真实 Harness 与手机分支 |
+| 本对话定时发送、助手代拟、改期与取消、错过与回执核对 | [定时消息](timed-messages.md) D01–D05 | 浏览器、fixture 和本地司辰命令，原生对照需要 Codex 与 DSH 各自的真实模型 |
 | 发送、接续、停止、排队与提前发送 | [execution](execution.md)：E01–E07 | fixture；原生轮次与接收语义需真实 Harness |
 | 刷新/关页/应用中断后恢复、草稿、连续回溯长历史与停机缺口 | [continuity](continuity.md)：R01–R07 | fixture；原生恢复与长历史需另跑真实分支 |
 | 留到下次、带到独立草稿、按需查回旧讨论与更正 | [recall](recall.md) H01–H05 | 浏览器和 fixture，原生技能与工具需独立授权的 Codex、DSH |

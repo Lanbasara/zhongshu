@@ -20,6 +20,8 @@ const skillLabel = z.string().min(1).max(120).regex(/^[^\s\u0000-\u001f\u007f][^
 export const skillOptionSchema = z.object({ id: skillId, name: skillLabel, label: skillLabel, description: z.string().max(1000) }).strict();
 export const skillCatalogSchema = z.object({ skills: z.array(skillOptionSchema).max(500) }).strict();
 const skillReferenceSchema = z.object({ id: skillId, label: skillLabel, start: z.number().int().min(0).max(16_000), end: z.number().int().min(1).max(16_000) }).strict();
+const encoder = new TextEncoder();
+export const messageText = z.string().max(16_000).refine(value => encoder.encode(value).byteLength <= 48 * 1024);
 export const inputFields = { ...contentFields, skills: z.array(skillReferenceSchema).max(skillLimit).optional() };
 /** Only the first word can invoke the command. Inline mentions and paths are ordinary text. */
 export function isCompactCommand(text: string): boolean {

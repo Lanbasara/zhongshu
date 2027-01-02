@@ -13,7 +13,7 @@ export type Source = {
   id: string; title: string; harness: Caller['harness']; lastActivity: string; forkOf?: string;
 };
 export type Passage = {
-  anchor: string; role: Role; at?: string; text: string;
+  anchor: string; role: Role; at?: string; confirmedAt?: string; text: string;
   /** In a search only: human messages already seen between this hit and the native tip. */
   laterUsers?: number;
   /** A last mention may merely repeat the question. Older pages have not necessarily been read. */

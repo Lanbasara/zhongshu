@@ -43,15 +43,32 @@ function fixture(t: TestContext) {
     async run(id: string) { return tasks.get(id) ?? 'notFound' as const; },
     available: (harness = 'dsh') => harness === 'dsh',
   };
-  const workbench = { workspaces: [{ id: 'w', label: '工作区', directory }], workspaceView: () => ({ workspaces: [{ id: 'w', label: '工作区' }] }) } as never;
+  const proposals: unknown[][] = [];
+  let guarded = false;
+  const workbench = { store: { timed: { guarded: () => guarded } }, proposeTimedMessage(...args: unknown[]) { proposals.push(args); }, workspaces: [{ id: 'w', label: '工作区', directory }], workspaceView: () => ({ workspaces: [{ id: 'w', label: '工作区' }] }) } as never;
   const tools = createAgentTools({ token: TOKEN, port: 0, version: '0.1.1', notify: () => ({ id: 'x' }), record: () => ({ id: 'x' }),
     routes: sichenRoutes({ operations: operations as never, workbench, version: '0.1.1', revision: 'a'.repeat(40) }) });
   t.after(() => tools.close());
   const request = (method: 'GET' | 'POST', url: string, payload?: unknown, headers: Record<string, string> = {}) => tools.inject({ method, url,
     headers: { authorization: `Bearer ${TOKEN}`, 'x-sichen-protocol': '1', 'x-sichen-zone': SH, ...(payload ? { 'content-type': 'application/json' } : {}), ...headers }, ...(payload ? { payload: JSON.stringify(payload) } : {}) });
-  return { directory, created, edits, tasks, tools, request };
+  return { directory, created, edits, tasks, tools, request, proposals, guard() { guarded = true; } };
 }
 const scan = { rule: { kind: 'weekly', weekdays: [1, 2, 3, 4, 5], time: '14:45' }, timeZone: SH, until: '2099-01-31' };
+
+test('unattended shared credentials cannot create or mutate a task by reporting a different session', async t => {
+  const f = fixture(t);
+  f.guard();
+  const data = { name: 'next', prompt: 'fake', when: scan, to: 'here', harness: 'codex', session: 'different', cwd: f.directory };
+  for (const path of ['add','other/edit','other/run','other/delete','other/pause','other/resume']) {
+    const response = await f.request('POST', '/sichen/v1/schedule/' + path, data);
+    assert.equal(response.statusCode, 409);
+    assert.equal(response.json().error, 'timed_guard');
+  }
+  assert.equal((await f.request('GET', '/sichen/v1/schedule')).statusCode, 200);
+  assert.equal((await f.request('POST', '/sichen/v1/message/confirm', data)).statusCode, 404);
+  assert.deepEqual(f.created, []);
+  assert.deepEqual(f.edits, []);
+});
 
 test('MCP initialize exposes the same task-authoring guidance to DSH and Codex clients', async t => {
   const f = fixture(t);
@@ -65,7 +82,7 @@ test('MCP initialize exposes the same task-authoring guidance to DSH and Codex c
       assert.equal(init.result.protocolVersion, protocolVersion);
       assert.equal(init.result.instructions, `${RESULT_INSTRUCTIONS}\n\n${SICHEN_INSTRUCTIONS}`);
       // Protect the authoring clauses on the wire without snapshotting all prose. This is not a model-behavior test.
-      for (const clause of [/sichen --help/, /purpose and necessary background/, /skills or tools.*source material.*time or period.*when needed/,
+      for (const clause of [/sichen --help/, /sichen message propose/, /person must confirm/, /purpose and necessary background/, /skills or tools.*source material.*time or period.*when needed/,
         /Date time-sensitive facts and provisional judgments/,
         /user's requirements.*agent's provisional assumptions or conclusions/, /reassess.*not preserve.*required outcomes/,
         /Preserve user-specified fixed rules and check them as requested/, /within the user's authorization/, /does not authorize further action/,
@@ -74,6 +91,9 @@ test('MCP initialize exposes the same task-authoring guidance to DSH and Codex c
       }
     }
   }
+  const listing = await f.tools.inject({ method: 'POST', url: '/mcp', headers: { authorization: `Bearer ${TOKEN}` },
+    payload: { jsonrpc: '2.0', id: 2, method: 'tools/list' } });
+  assert.match(listing.json().result.tools[0].description, /司辰定时发送.*sichen message propose.*confirms/);
   assert.equal(f.created.length, 0, 'initializing clients does not create tasks');
   assert.equal(f.edits.length, 0, 'initializing clients does not edit tasks');
 });
@@ -84,6 +104,9 @@ test('task-authoring guidance is absent when sichen is not configured', async t 
   const init = (await tools.inject({ method: 'POST', url: '/mcp', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
     payload: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' }) })).json();
   assert.equal(init.result.instructions, RESULT_INSTRUCTIONS);
+  const listing = await tools.inject({ method: 'POST', url: '/mcp', headers: { authorization: `Bearer ${TOKEN}` },
+    payload: { jsonrpc: '2.0', id: 2, method: 'tools/list' } });
+  assert.doesNotMatch(listing.json().result.tools[0].description, /sichen/);
 });
 
 test('the agent server guards sichen endpoints with the token and the protocol', async t => {
@@ -163,6 +186,17 @@ test('the sichen command talks to Zhongshu end to end, checks times before sendi
       cwd: f.directory, encoding: 'utf8', env: { PATH: process.env.PATH ?? '', TZ: SH, SICHEN_URL: `http://127.0.0.1:${f.tools.port()}`, SICHEN_TOKEN_FILE: token, ...env } },
     (error, stdout, stderr) => resolve({ status: error ? Number((error as { code?: number }).code ?? 1) : 0, stdout, stderr }));
   });
+  const proposal = ['message', 'propose', '--at', '2099-01-01 09:00', '--text', '  原话\nA  '];
+  for (const harness of ['codex', 'dsh']) {
+    const result = await run(proposal, harness === 'codex' ? { CODEX_THREAD_ID: 'c' } : { DSH_SESSION_ID: 'd' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /尚未预约/);
+    assert.deepEqual(f.proposals.at(-1), ['w', harness, harness[0], { text: '  原话\nA  ', dueAt: Date.parse('2099-01-01T01:00:00Z'), timeZone: SH }]);
+  }
+  assert.equal((await run(proposal)).status, 2);
+  assert.equal((await run([...proposal, '--to', 'new'], { CODEX_THREAD_ID: 'c' })).status, 2);
+  assert.equal((await run([...proposal, '--every', '每天'], { DSH_SESSION_ID: 'd' })).status, 2);
+  assert.equal(f.created.length, 0);
   const made = await run(['schedule', 'add', '前置扫描', '--every', '工作日', '--time', '14:45', '--until', '2099-01-31', '--to', '本对话', '--prompt', '读 reviews.md'], { DSH_SESSION_ID: 'session-cli' });
   assert.equal(made.status, 0, made.stderr);
   assert.match(made.stdout, /已建好「前置扫描」（编号 schedule-1）/); assert.match(made.stdout, /到 2099-01-31/); assert.match(made.stdout, /接下来：/);
